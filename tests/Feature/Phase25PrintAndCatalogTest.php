@@ -7,6 +7,7 @@ use App\Models\ActivityLog;
 use App\Models\Asset;
 use App\Models\AssetCategory;
 use App\Models\AssetItem;
+use App\Models\BulkStock;
 use App\Models\Consumable;
 use App\Models\Location;
 use App\Models\User;
@@ -134,14 +135,48 @@ class Phase25PrintAndCatalogTest extends TestCase
                 $sheetRes->assertSee('ptouch-sheet-grid', false);
                 $sheetRes->assertSee('ptouch-slot-empty', false);
                 $sheetRes->assertDontSee('break-after: page', false);
+                // Default unit satuan: lokasi tidak dicetak agar stiker tetap valid saat pindah ruangan
+                $sheetRes->assertDontSee('Box Sensor 1');
             }
 
-            // 4. Uji Detail A3 dengan Slot Offset = 4
+            // 3b. Uji toggle opsional Tampilkan Lokasi (?show_location=1) pada M · Sedang 24mm & L/XL Detail
+            $this->get('/print-qr?ids='.$unit->id.'&preset=medium_24&show_location=1')
+                ->assertOk()
+                ->assertSee('Box Sensor 1');
+
+            // 4. Uji Detail A3 dengan Slot Offset = 4 (default tanpa lokasi, tampil saat show_location=1)
             $this->get('/print-qr?ids='.$unit->id.'&preset=detail_a4&paper=a3&offset=4')
                 ->assertOk()
                 ->assertSee('Slot Kosong #4')
                 ->assertSee('SMK WALISONGO PECANGAAN')
-                ->assertSee('SN-IOT-8801');
+                ->assertSee('SN-IOT-8801')
+                ->assertDontSee('Box Sensor 1');
+
+            $this->get('/print-qr?ids='.$unit->id.'&preset=detail_a4&paper=a3&offset=4&show_location=1')
+                ->assertOk()
+                ->assertSee('Box Sensor 1');
+
+            // 4b. Uji Wadah Massal (type=bulk): default menampilkan lokasi/rak, bisa dimatikan via show_location=0
+            $bulk = BulkStock::create([
+                'asset_id' => $sensorAsset->id,
+                'container_qr' => 'TJKT-IOT-9988',
+                'label' => 'Box Uji Lokasi Wadah',
+                'location_id' => $gudang->id,
+                'storage_spot' => 'Rak Wadah Uji 7',
+                'total_qty' => 5,
+                'available_qty' => 5,
+            ]);
+            try {
+                $this->get('/print-qr?type=bulk&ids='.$bulk->id.'&preset=medium_24')
+                    ->assertOk()
+                    ->assertSee('Rak Wadah Uji 7');
+
+                $this->get('/print-qr?type=bulk&ids='.$bulk->id.'&preset=medium_24&show_location=0')
+                    ->assertOk()
+                    ->assertDontSee('Rak Wadah Uji 7');
+            } finally {
+                $bulk->delete();
+            }
 
             // 5. Uji Export CSV Brother P-touch Editor (UTF-8 + anti CSV Formula Injection)
             $csvRes = $this->get('/print-qr/export-ptouch?ids='.$unit->id);

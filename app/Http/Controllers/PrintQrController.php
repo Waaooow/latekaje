@@ -102,6 +102,10 @@ class PrintQrController extends Controller
         }
 
         $offset = max(0, min(60, (int) $request->query('offset', 0)));
+        $hasExplicitShowLocation = $request->has('show_location');
+        $showLocation = $hasExplicitShowLocation
+            ? $request->boolean('show_location')
+            : ($resolved['printType'] === 'bulk');
 
         ActivityLogger::log(
             'qr.printed',
@@ -111,6 +115,7 @@ class PrintQrController extends Controller
                 'type' => $resolved['printType'],
                 'preset' => $activePreset,
                 'output' => $activeOutput,
+                'show_location' => $showLocation,
                 'ids' => $resolved['idsParam'] === 'all' ? 'all' : $labels->pluck('id')->all(),
                 'procurement_id' => $resolved['procurement']?->id,
                 'count' => $labels->count(),
@@ -131,6 +136,8 @@ class PrintQrController extends Controller
             'requestedPreset' => $requestedPreset,
             'activeOutput' => $activeOutput,
             'offset' => $offset,
+            'showLocation' => $showLocation,
+            'hasExplicitShowLocation' => $hasExplicitShowLocation,
             'queryBase' => $request->except(['preset', 'output', 'paper', 'offset']),
         ]);
     }
@@ -351,6 +358,7 @@ class PrintQrController extends Controller
                 'location' => $stock->location?->label ?? '',
                 'storage_spot' => $stock->storage_spot ?? '',
                 'meta' => trim(($stock->location?->label ?? '').($stock->storage_spot ? ' · '.$stock->storage_spot : '')),
+                'year' => '',
                 'default_preset' => $stock->asset?->default_qr_preset ?: 'medium_24',
                 'is_critical' => (bool) ($stock->asset?->requires_approval ?? false),
                 'printed_at' => $stock->qr_printed_at,
@@ -416,6 +424,7 @@ class PrintQrController extends Controller
             'location' => $item->location?->label ?? '',
             'storage_spot' => $item->storage_spot ?? '',
             'meta' => trim(($item->location?->label ?? '').($item->storage_spot ? ' · '.$item->storage_spot : '')),
+            'year' => $item->procurement?->received_at?->format('Y') ?? '',
             'default_preset' => $item->asset?->default_qr_preset ?: ($item->asset?->category?->default_qr_preset ?: 'medium_24'),
             'is_critical' => (bool) ($item->asset?->requires_approval ?? false),
             'printed_at' => $item->qr_printed_at,

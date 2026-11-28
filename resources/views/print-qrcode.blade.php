@@ -83,6 +83,26 @@
         }
         .preset-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
         .bar-label { font-size: 12px; font-weight: 700; color: #334155; margin-right: 4px; }
+        .toggle-opt {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            font-size: 12px;
+            font-weight: 600;
+            color: #334155;
+            background: #f8fafc;
+            border: 1px solid #cbd5e1;
+            border-radius: 8px;
+            padding: 6px 10px;
+            cursor: pointer;
+            user-select: none;
+        }
+        .toggle-opt input[type="checkbox"] {
+            width: 14px;
+            height: 14px;
+            accent-color: #d97706;
+            cursor: pointer;
+        }
         .btn {
             display: inline-flex;
             align-items: center;
@@ -523,26 +543,33 @@
             </div>
 
             <div class="toolbar-actions">
+                @php
+                    $tabExtras = array_filter([
+                        'preset' => $requestedPreset,
+                        'output' => $activeOutput,
+                        'show_location' => $hasExplicitShowLocation ? ($showLocation ? '1' : '0') : null,
+                    ], fn ($v) => $v !== null);
+                @endphp
                 @if ($printType === 'bulk')
-                    <a href="{{ route('print.qr', ['type' => 'bulk', 'ids' => 'unprinted', 'preset' => $requestedPreset, 'output' => $activeOutput]) }}"
+                    <a href="{{ route('print.qr', array_merge(['type' => 'bulk', 'ids' => 'unprinted'], $tabExtras)) }}"
                        class="btn {{ $activeMode === 'unprinted' ? 'btn-tab-active' : '' }}">
                         Belum Dicetak ({{ $unprintedTotal }})
                     </a>
-                    <a href="{{ route('print.qr', ['type' => 'bulk', 'ids' => 'all', 'preset' => $requestedPreset, 'output' => $activeOutput]) }}"
+                    <a href="{{ route('print.qr', array_merge(['type' => 'bulk', 'ids' => 'all'], $tabExtras)) }}"
                        class="btn {{ $activeMode === 'all' ? 'btn-tab-active' : '' }}">
                         Semua Wadah
                     </a>
                 @else
-                    <a href="{{ route('print.qr', ['ids' => 'unprinted', 'preset' => $requestedPreset, 'output' => $activeOutput]) }}"
+                    <a href="{{ route('print.qr', array_merge(['ids' => 'unprinted'], $tabExtras)) }}"
                        class="btn {{ $activeMode === 'unprinted' ? 'btn-tab-active' : '' }}">
                         Belum Dicetak ({{ $unprintedTotal }})
                     </a>
-                    <a href="{{ route('print.qr', ['ids' => 'all', 'preset' => $requestedPreset, 'output' => $activeOutput]) }}"
+                    <a href="{{ route('print.qr', array_merge(['ids' => 'all'], $tabExtras)) }}"
                        class="btn {{ $activeMode === 'all' ? 'btn-tab-active' : '' }}">
                         Semua Unit
                     </a>
                     @if ($procurement)
-                        <a href="{{ route('print.qr', ['procurement_id' => $procurement->id, 'only_unprinted' => 1, 'preset' => $requestedPreset, 'output' => $activeOutput]) }}"
+                        <a href="{{ route('print.qr', array_merge(['procurement_id' => $procurement->id, 'only_unprinted' => 1], $tabExtras)) }}"
                            class="btn">
                             Hanya Belum Dicetak di Batch Ini
                         </a>
@@ -582,6 +609,16 @@
                     </a>
                 @endforeach
             </div>
+
+            @if (in_array($activePreset, ['medium_24', 'detail_a4'], true))
+                <label class="toggle-opt" title="Default nonaktif untuk unit satuan agar stiker tetap valid bila barang berpindah ruangan. Aktifkan khusus untuk stiker KIR ruangan tetap atau wadah rak.">
+                    <input type="checkbox"
+                           id="toggle-show-location"
+                           {{ $showLocation ? 'checked' : '' }}
+                           onchange="toggleShowLocation(this.checked)">
+                    Tampilkan Lokasi di Stiker
+                </label>
+            @endif
         </div>
 
         <div class="preset-bar">
@@ -694,8 +731,13 @@
                                     </div>
                                 </div>
                                 <div class="foot">
-                                    <span>{{ $label['meta'] !== '' ? $label['meta'] : 'TJKT' }}</span>
-                                    <span>{{ ! empty($label['factory_sn']) ? 'S/N: '.$label['factory_sn'] : ($label['asset_code'] ?? '') }}</span>
+                                    @if ($showLocation && $label['meta'] !== '')
+                                        <span>{{ $label['meta'] }}</span>
+                                        <span>{{ ! empty($label['factory_sn']) ? 'S/N: '.$label['factory_sn'] : ($label['asset_code'] ?? '') }}</span>
+                                    @else
+                                        <span>{{ $label['asset_code'] !== '' ? $label['asset_code'] : 'TJKT' }}</span>
+                                        <span>{{ ! empty($label['factory_sn']) ? 'S/N: '.$label['factory_sn'] : (! empty($label['year']) ? 'Th. '.$label['year'] : ($label['category_code'] ? 'KAT: '.$label['category_code'] : 'TJKT')) }}</span>
+                                    @endif
                                 </div>
                             </div>
                         </div>
@@ -767,7 +809,7 @@
                                             <div class="hdr">INVENTARIS TJKT{{ ! empty($label['is_critical']) ? ' ★' : '' }}</div>
                                             <div class="code">{{ $label['code'] }}</div>
                                             <div class="name">{{ $label['name'] }}</div>
-                                            @if ($label['meta'] !== '')
+                                            @if ($showLocation && $label['meta'] !== '')
                                                 <div class="meta">{{ $label['meta'] }}</div>
                                             @endif
                                         </div>
@@ -822,6 +864,12 @@
             document.getElementById('cal-left').value = '0';
             document.getElementById('cal-scale').value = '100';
             applyCalibration(true);
+        }
+
+        function toggleShowLocation(checked) {
+            const url = new URL(window.location.href);
+            url.searchParams.set('show_location', checked ? '1' : '0');
+            window.location.href = url.toString();
         }
 
         async function sendMarkPrinted() {

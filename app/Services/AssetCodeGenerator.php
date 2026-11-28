@@ -6,6 +6,8 @@ use App\Models\Asset;
 use App\Models\AssetCategory;
 use App\Models\AssetItem;
 use App\Models\BulkStock;
+use App\Models\Kit;
+use App\Models\Loan;
 use App\Models\Procurement;
 
 class AssetCodeGenerator
@@ -78,6 +80,48 @@ class AssetCodeGenerator
         $existing = Procurement::query()
             ->where('batch_code', 'like', $prefix.'%')
             ->pluck('batch_code');
+
+        $max = 0;
+        foreach ($existing as $code) {
+            if (preg_match('/-(\d+)$/', (string) $code, $m)) {
+                $max = max($max, (int) $m[1]);
+            }
+        }
+
+        return $prefix.str_pad((string) ($max + 1), 4, '0', STR_PAD_LEFT);
+    }
+
+    /**
+     * Generate kode QR Kit Custom: TJKT-KIT-#### (cth: TJKT-KIT-0001).
+     */
+    public static function nextKitCode(): string
+    {
+        $prefix = 'TJKT-KIT-';
+
+        $existing = Kit::query()
+            ->where('code', 'like', $prefix.'%')
+            ->pluck('code');
+
+        $max = 0;
+        foreach ($existing as $code) {
+            if (preg_match('/-(\d+)$/', (string) $code, $m)) {
+                $max = max($max, (int) $m[1]);
+            }
+        }
+
+        return $prefix.str_pad((string) ($max + 1), 4, '0', STR_PAD_LEFT);
+    }
+
+    /**
+     * Generate kode transaksi peminjaman: PNJ-YYYY-#### (cth: PNJ-2026-0001).
+     */
+    public static function nextLoanCode(): string
+    {
+        $prefix = 'PNJ-'.date('Y').'-';
+
+        $existing = Loan::query()
+            ->where('loan_code', 'like', $prefix.'%')
+            ->pluck('loan_code');
 
         $max = 0;
         foreach ($existing as $code) {

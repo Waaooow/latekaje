@@ -45,6 +45,23 @@ class LoanResource extends Resource
         return __('loans.plural_model_label');
     }
 
+    public static function getNavigationBadge(): ?string
+    {
+        $user = auth()->user();
+        if (! $user || ! $user->canApproveLoans()) {
+            return null;
+        }
+
+        $pending = Loan::query()->where('status', Loan::STATUS_PENDING_APPROVAL)->count();
+
+        return $pending > 0 ? (string) $pending : null;
+    }
+
+    public static function getNavigationBadgeColor(): string|array|null
+    {
+        return 'warning';
+    }
+
     public static function getEloquentQuery(): Builder
     {
         $query = parent::getEloquentQuery();

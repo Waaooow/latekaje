@@ -71,7 +71,17 @@ class AssetItem extends Model
 
     public function activeLoan(): HasOne
     {
-        return $this->hasOne(Loan::class)->where('status', 'aktif');
+        return $this->hasOne(Loan::class)->where('status', Loan::STATUS_ACTIVE);
+    }
+
+    public function loanItems(): HasMany
+    {
+        return $this->hasMany(LoanItem::class);
+    }
+
+    public function kitItem(): HasOne
+    {
+        return $this->hasOne(KitItem::class);
     }
 
     public function isInstalled(): bool

@@ -40,7 +40,7 @@ return [
     'return_modal_heading' => 'Kembalikan Alat',
     'action_force_close' => 'Tutup Paksa',
     'force_close_heading' => 'Tutup Paksa Pinjaman',
-    'force_close_desc' => 'Pinjaman langsung ditutup tanpa verifikasi QR/PIN. Diterima oleh Anda sebagai superadmin.',
+    'force_close_desc' => 'Pinjaman langsung ditutup tanpa verifikasi QR. Diterima oleh Anda sebagai superadmin.',
     'force_closed_title' => 'Pinjaman ditutup paksa',
     'scan_retry' => 'Scan Ulang',
     'camera_off' => 'Matikan Kamera',

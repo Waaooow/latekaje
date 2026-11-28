@@ -4,9 +4,11 @@ namespace App\Filament\Resources\Loans\Schemas;
 
 use App\Models\AssetItem;
 use App\Models\Group;
+use App\Models\Loan;
 use App\Models\Member;
 use App\Services\MemberAccountSync;
 use Closure;
+use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Select;
@@ -326,16 +328,25 @@ class LoanForm
                         ->extraAttributes(['id' => 'loan-kelas-field']),
                 ]),
 
-            Section::make(__('loans.step3_title'))
-                ->description(__('loans.step3_desc'))
+            Section::make('Detail Peminjaman')
                 ->schema([
-                    TextInput::make('return_pin')
-                        ->label(__('loans.form_pin_label'))
-                        ->required()
-                        ->length(6)
-                        ->rule('regex:/^[0-9]{6}$/')
-                        ->default(fn (): string => sprintf('%06d', random_int(0, 999999)))
-                        ->helperText(__('loans.pin_helper')),
+                    Select::make('loan_type')
+                        ->label('Jenis Peminjaman')
+                        ->options(Loan::loanTypeOptions())
+                        ->default(Loan::TYPE_DAILY)
+                        ->required(),
+
+                    DateTimePicker::make('due_at')
+                        ->label('Estimasi Kembali (PJBL)')
+                        ->seconds(false),
+
+                    TextInput::make('usage_location')
+                        ->label('Lokasi Pemakaian Sementara')
+                        ->maxLength(150),
+
+                    TextInput::make('purpose')
+                        ->label('Keperluan / Proyek')
+                        ->maxLength(255),
                 ]),
         ]);
     }

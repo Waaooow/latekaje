@@ -536,7 +536,7 @@
     <div class="toolbar-wrap no-print">
         <div class="toolbar">
             <div class="toolbar-info">
-                <h1>{{ $contextLabel }} — {{ $labels->count() }} {{ $printType === 'bulk' ? 'wadah' : 'unit' }}</h1>
+                <h1>{{ $contextLabel }} — {{ $labels->count() }} {{ match ($printType) { 'bulk' => 'wadah', 'kit' => 'kit', default => 'unit' } }}</h1>
                 <p>
                     {{ $unprintedInView }} belum dicetak di halaman ini · Total belum dicetak di sistem: <strong>{{ $unprintedTotal }}</strong>
                 </p>
@@ -550,7 +550,16 @@
                         'show_location' => $hasExplicitShowLocation ? ($showLocation ? '1' : '0') : null,
                     ], fn ($v) => $v !== null);
                 @endphp
-                @if ($printType === 'bulk')
+                @if ($printType === 'kit')
+                    <a href="{{ route('print.qr', array_merge(['type' => 'kit', 'ids' => 'unprinted'], $tabExtras)) }}"
+                       class="btn {{ $activeMode === 'unprinted' ? 'btn-tab-active' : '' }}">
+                        Belum Dicetak ({{ $unprintedTotal }})
+                    </a>
+                    <a href="{{ route('print.qr', array_merge(['type' => 'kit', 'ids' => 'all'], $tabExtras)) }}"
+                       class="btn {{ $activeMode === 'all' ? 'btn-tab-active' : '' }}">
+                        Semua Kit
+                    </a>
+                @elseif ($printType === 'bulk')
                     <a href="{{ route('print.qr', array_merge(['type' => 'bulk', 'ids' => 'unprinted'], $tabExtras)) }}"
                        class="btn {{ $activeMode === 'unprinted' ? 'btn-tab-active' : '' }}">
                         Belum Dicetak ({{ $unprintedTotal }})

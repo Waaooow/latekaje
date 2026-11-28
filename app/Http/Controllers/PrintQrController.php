@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\AssetItem;
 use App\Models\BulkStock;
+use App\Models\Kit;
 use App\Models\Procurement;
 use App\Services\ActivityLogger;
 use Illuminate\Http\JsonResponse;
@@ -105,11 +106,17 @@ class PrintQrController extends Controller
         $hasExplicitShowLocation = $request->has('show_location');
         $showLocation = $hasExplicitShowLocation
             ? $request->boolean('show_location')
-            : ($resolved['printType'] === 'bulk');
+            : in_array($resolved['printType'], ['bulk', 'kit'], true);
+
+        $entityUnit = match ($resolved['printType']) {
+            'bulk' => 'wadah',
+            'kit' => 'kit',
+            default => 'unit',
+        };
 
         ActivityLogger::log(
             'qr.printed',
-            "Membuka pratinjau cetak QR ({$labels->count()} ".($resolved['printType'] === 'bulk' ? 'wadah' : 'unit')." — {$resolved['contextLabel']} · {$activePreset} · {$activeOutput})",
+            "Membuka pratinjau cetak QR ({$labels->count()} {$entityUnit} — {$resolved['contextLabel']} · {$activePreset} · {$activeOutput})",
             $resolved['procurement'],
             [
                 'type' => $resolved['printType'],
@@ -229,7 +236,7 @@ class PrintQrController extends Controller
         abort_unless(Gate::allows('print', AssetItem::class), 403);
 
         $validated = $request->validate([
-            'type' => ['nullable', 'in:item,bulk'],
+            'type' => ['nullable', 'in:item,bulk,kit'],
             'ids' => ['required', 'array', 'min:1', 'max:2000'],
             'ids.*' => ['integer', 'min:1'],
         ]);
@@ -238,7 +245,19 @@ class PrintQrController extends Controller
         $ids = array_values(array_unique(array_map('intval', $validated['ids'])));
         $now = now();
 
-        if ($type === 'bulk') {
+        if ($type === 'kit') {
+            $updated = Kit::whereIn('id', $ids)->update([
+                'qr_printed_at' => $now,
+                'qr_print_count' => DB::raw('qr_print_count + 1'),
+            ]);
+
+            ActivityLogger::log(
+                'kit.qr_printed',
+                "Menandai {$updated} Kit Custom sebagai Sudah Dicetak QR",
+                null,
+                ['count' => $updated, 'ids' => array_slice($ids, 0, 50)],
+            );
+        } elseif ($type === 'bulk') {
             $updated = BulkStock::whereIn('id', $ids)->update([
                 'qr_printed_at' => $now,
                 'qr_print_count' => DB::raw('qr_print_count + 1'),
@@ -324,10 +343,59 @@ class PrintQrController extends Controller
      */
     private function resolveLabels(Request $request): array
     {
-        $type = $request->query('type') === 'bulk' ? 'bulk' : 'item';
+        $rawType = (string) $request->query('type', 'item');
+        $type = in_array($rawType, ['bulk', 'kit'], true) ? $rawType : 'item';
         $ids = (string) $request->query('ids', 'all');
         $procurementId = $request->query('procurement_id');
         $onlyUnprinted = $request->boolean('only_unprinted', false);
+
+        if ($type === 'kit') {
+            $query = Kit::query()->with(['location', 'items.assetItem.asset', 'items.bulkStock.asset'])->orderByDesc('id');
+            $contextLabel = 'Semua Kit Custom (1× Scan)';
+
+            if ($ids === 'unprinted') {
+                $query->whereNull('qr_printed_at');
+                $contextLabel = 'Kit Custom — Belum Dicetak';
+            } elseif ($ids !== 'all') {
+                $idList = $this->parseIds($ids);
+                if ($idList === []) {
+                    $query->whereRaw('1 = 0');
+                } else {
+                    $query->whereIn('id', $idList);
+                }
+                $contextLabel = 'Kit Custom Terpilih';
+            }
+
+            $kits = $query->get();
+            $labels = $kits->map(fn (Kit $kit): array => [
+                'id' => $kit->id,
+                'code' => $kit->code,
+                'name' => $kit->name,
+                'asset_code' => $kit->code,
+                'category_code' => 'KIT',
+                'specification' => $kit->summaryLabel(),
+                'factory_sn' => '',
+                'location' => $kit->location?->label ?? '',
+                'storage_spot' => $kit->storage_spot ?? '',
+                'meta' => trim(($kit->location?->label ?? '').($kit->storage_spot ? ' · '.$kit->storage_spot : '')),
+                'year' => '',
+                'default_preset' => 'medium_24',
+                'is_critical' => $kit->needsApproval(),
+                'printed_at' => $kit->qr_printed_at,
+                'print_count' => (int) $kit->qr_print_count,
+            ]);
+
+            return [
+                'printType' => 'kit',
+                'idsParam' => $ids,
+                'activeMode' => $ids,
+                'contextLabel' => $contextLabel,
+                'unprintedTotal' => Kit::whereNull('qr_printed_at')->count(),
+                'procurement' => null,
+                'models' => $kits,
+                'labels' => $labels,
+            ];
+        }
 
         if ($type === 'bulk') {
             $query = BulkStock::query()->with(['asset.category', 'location'])->orderByDesc('id');

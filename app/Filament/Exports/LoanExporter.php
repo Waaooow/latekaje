@@ -19,11 +19,21 @@ class LoanExporter extends Exporter
             : '-';
 
         return [
-            ExportColumn::make('nama_alat')
-                ->label(__('loans.exp_tool')),
+            ExportColumn::make('loan_code')
+                ->label('Kode Transaksi')
+                ->state(fn (Loan $record): string => $record->displayCode()),
 
-            ExportColumn::make('assetItem.nomor_seri_atau_qr')
-                ->label(__('loans.exp_qr')),
+            ExportColumn::make('nama_alat')
+                ->label(__('loans.exp_tool'))
+                ->state(fn (Loan $record): string => $record->itemsSummary()),
+
+            ExportColumn::make('primary_code')
+                ->label(__('loans.exp_qr'))
+                ->state(fn (Loan $record): string => $record->primaryCodeLabel()),
+
+            ExportColumn::make('loan_type')
+                ->label('Jenis Pinjam')
+                ->state(fn (Loan $record): string => $record->loanTypeLabel()),
 
             ExportColumn::make('code')
                 ->label(__('loans.exp_code')),
@@ -38,19 +48,26 @@ class LoanExporter extends Exporter
                 ->label(__('loans.exp_borrowed_at'))
                 ->formatStateUsing($dt),
 
+            ExportColumn::make('due_at')
+                ->label('Estimasi Kembali')
+                ->formatStateUsing($dt),
+
             ExportColumn::make('tanggal_kembali')
                 ->label(__('loans.exp_returned_at'))
                 ->formatStateUsing($dt),
 
+            ExportColumn::make('usage_location')
+                ->label('Lokasi Pemakaian'),
+
+            ExportColumn::make('purpose')
+                ->label('Keperluan'),
+
             ExportColumn::make('status')
                 ->label(__('loans.exp_status'))
-                ->formatStateUsing(fn (?string $state): string => $state === 'aktif' ? __('loans.exp_borrowed') : __('loans.exp_returned')),
+                ->state(fn (Loan $record): string => $record->statusLabel()),
 
             ExportColumn::make('lama_hari')
                 ->label(__('loans.exp_duration')),
-
-            ExportColumn::make('return_pin')
-                ->label(__('loans.exp_pin')),
 
             ExportColumn::make('returned_by')
                 ->label(__('loans.exp_returned_by')),

@@ -88,10 +88,10 @@ class AdminPanelProvider extends PanelProvider
 
                     return '<script>window.LATEKAJE_SCAN=' . $scan . ';</script>'
                         . <<<'HTML'
-                    <link rel="stylesheet" href="/css/latekaje.css?v=3" />
+                    <link rel="stylesheet" href="/css/latekaje.css?v=4" />
                     <script src="/js/vendor/html5-qrcode.min.js?v=2.3.8"></script>
                     <style>
-                    #reader-loan-inline, #reader-table-return { background: #000; }
+                    #reader-loan-inline, #reader-table-return, #reader-checkout-cart { background: #000; }
                     </style>
                     <script>
                     window.latekajeQr = {
@@ -227,6 +227,96 @@ class AdminPanelProvider extends PanelProvider
                                     }
                                 });
                                 this.observer.observe(document.body, { childList: true, subtree: true });
+                            }
+                        };
+                    }
+
+                    function latekajeCartScanner(readerId, onDetected) {
+                        return {
+                            scanner: null,
+                            cameras: [],
+                            cameraId: '',
+                            running: false,
+                            status: '',
+                            error: '',
+                            lastCode: '',
+                            lastAt: 0,
+                            _gen: 0,
+                            async openCamera() {
+                                const gen = (++this._gen);
+                                this.error = '';
+                                this.status = LATEKAJE_SCAN.preparing;
+                                if (!window.isSecureContext) {
+                                    this.status = '';
+                                    this.error = LATEKAJE_SCAN.https_required;
+                                    return;
+                                }
+                                try {
+                                    await window.latekajeQr.ensureLib();
+                                } catch (e) {
+                                    this.status = '';
+                                    this.error = LATEKAJE_SCAN.lib_failed;
+                                    return;
+                                }
+                                if (gen !== this._gen) return;
+                                let cams = [];
+                                try {
+                                    cams = await Html5Qrcode.getCameras();
+                                } catch (e) {
+                                    this.status = '';
+                                    this.error = LATEKAJE_SCAN.permission_denied;
+                                    return;
+                                }
+                                if (!cams || !cams.length) {
+                                    this.status = '';
+                                    this.error = LATEKAJE_SCAN.no_camera;
+                                    return;
+                                }
+                                this.cameras = cams;
+                                const back = cams.find((c) => /back|rear|environment/i.test(c.label || ''));
+                                this.cameraId = (back || cams[0]).id;
+                                this.running = true;
+                                await new Promise((r) => setTimeout(r, 60));
+                                await this.start();
+                            },
+                            async start() {
+                                const gen = this._gen;
+                                this.error = '';
+                                this.status = LATEKAJE_SCAN.opening;
+                                const el = document.getElementById(readerId);
+                                if (!el) return;
+                                el.innerHTML = '';
+                                const box = Math.max(160, Math.min(250, (el.clientWidth || 300) - 32));
+                                try {
+                                    this.scanner = new Html5Qrcode(readerId);
+                                    await this.scanner.start(
+                                        this.cameraId,
+                                        { fps: 10, qrbox: { width: box, height: box } },
+                                        (txt) => this.handleScan(txt),
+                                        () => {}
+                                    );
+                                    if (gen !== this._gen) { await this.stop(); return; }
+                                    this.status = 'Kamera aktif — arahkan QR secara beruntun.';
+                                } catch (e) {
+                                    this.running = false;
+                                    this.status = '';
+                                    this.error = LATEKAJE_SCAN.cam_fail.replace(':msg', ((e && e.message) || e));
+                                }
+                            },
+                            async restart() { await this.stopQuiet(); this.running = true; await this.start(); },
+                            handleScan(txt) {
+                                const now = Date.now();
+                                if (txt === this.lastCode && (now - this.lastAt) < 1800) return;
+                                if ((now - this.lastAt) < 700) return;
+                                this.lastCode = txt;
+                                this.lastAt = now;
+                                this.status = 'Terbaca: ' + txt + ' — siap scan berikutnya.';
+                                try { onDetected(txt); } catch (e) {}
+                            },
+                            async stop() { this._gen++; await this.stopQuiet(); this.running = false; this.status = ''; },
+                            async stopQuiet() {
+                                try { if (this.scanner) { await this.scanner.stop(); this.scanner.clear(); } } catch (e) {}
+                                this.scanner = null;
                             }
                         };
                     }

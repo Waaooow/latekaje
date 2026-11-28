@@ -5,10 +5,20 @@ namespace App\Models;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 
 class Loan extends Model
 {
     use HasFactory;
+
+    public const STATUS_PENDING_APPROVAL = 'menunggu_acc';
+    public const STATUS_ACTIVE = 'aktif';
+    public const STATUS_PENDING_VERIFICATION = 'menunggu_verifikasi';
+    public const STATUS_RETURNED = 'kembali';
+    public const STATUS_REJECTED = 'ditolak';
+
+    public const TYPE_DAILY = 'daily';
+    public const TYPE_LONG_TERM = 'long_term';
 
     protected $guarded = [];
 
@@ -17,6 +27,28 @@ class Loan extends Model
         return [
             'tanggal_pinjam' => 'datetime',
             'tanggal_kembali' => 'datetime',
+            'due_at' => 'datetime',
+            'approved_at' => 'datetime',
+            'requires_approval' => 'boolean',
+        ];
+    }
+
+    public static function statusOptions(): array
+    {
+        return [
+            self::STATUS_PENDING_APPROVAL => 'Menunggu ACC',
+            self::STATUS_ACTIVE => 'Dipinjam',
+            self::STATUS_PENDING_VERIFICATION => 'Menunggu Verifikasi',
+            self::STATUS_RETURNED => 'Kembali',
+            self::STATUS_REJECTED => 'Ditolak',
+        ];
+    }
+
+    public static function loanTypeOptions(): array
+    {
+        return [
+            self::TYPE_DAILY => 'Harian (Praktik)',
+            self::TYPE_LONG_TERM => 'Jangka Panjang (PJBL)',
         ];
     }
 
@@ -30,8 +62,133 @@ class Loan extends Model
         return $this->belongsTo(Member::class);
     }
 
+    public function items(): HasMany
+    {
+        return $this->hasMany(LoanItem::class);
+    }
+
+    public function approver(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'approved_by');
+    }
+
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function isPendingApproval(): bool
+    {
+        return $this->status === self::STATUS_PENDING_APPROVAL;
+    }
+
+    public function isActive(): bool
+    {
+        return $this->status === self::STATUS_ACTIVE;
+    }
+
+    public function isLongTerm(): bool
+    {
+        return ($this->loan_type ?? self::TYPE_DAILY) === self::TYPE_LONG_TERM;
+    }
+
+    public function isOverdue(): bool
+    {
+        return $this->status === self::STATUS_ACTIVE
+            && $this->due_at !== null
+            && $this->due_at->isPast();
+    }
+
+    public function displayCode(): string
+    {
+        return filled($this->loan_code) ? (string) $this->loan_code : ('#'.$this->id);
+    }
+
+    public function statusLabel(): string
+    {
+        return self::statusOptions()[$this->status] ?? (string) $this->status;
+    }
+
+    public function statusColor(): string
+    {
+        return match ($this->status) {
+            self::STATUS_PENDING_APPROVAL => 'info',
+            self::STATUS_ACTIVE => $this->isOverdue() ? 'danger' : 'warning',
+            self::STATUS_PENDING_VERIFICATION => 'primary',
+            self::STATUS_RETURNED => 'success',
+            self::STATUS_REJECTED => 'danger',
+            default => 'gray',
+        };
+    }
+
+    public function loanTypeLabel(): string
+    {
+        return $this->isLongTerm() ? 'PJBL' : 'Harian';
+    }
+
+    public function itemsSummary(): string
+    {
+        $items = $this->relationLoaded('items') ? $this->items : $this->items()->get();
+
+        if ($items->isEmpty()) {
+            if ($this->assetItem) {
+                return trim(($this->assetItem->nomor_seri_atau_qr ?? '').' · '.($this->assetItem->asset?->nama_alat ?? ''));
+            }
+
+            return __('loans.unit_deleted');
+        }
+
+        if ($items->count() === 1) {
+            /** @var LoanItem $only */
+            $only = $items->first();
+            $prefix = $only->isBulk() ? "{$only->qty_borrowed}× " : '';
+
+            return trim("{$prefix}{$only->item_name_snapshot}");
+        }
+
+        $unitCount = $items->where('item_type', LoanItem::TYPE_UNIT)->count();
+        $bulkQty = (int) $items->where('item_type', LoanItem::TYPE_BULK)->sum('qty_borrowed');
+        $parts = [];
+        if ($unitCount > 0) {
+            $parts[] = "{$unitCount} unit";
+        }
+        if ($bulkQty > 0) {
+            $parts[] = "{$bulkQty} massal";
+        }
+
+        $first = $items->first();
+
+        return ($first ? $first->item_name_snapshot.' (+'.($items->count() - 1).' lainnya)' : implode(' · ', $parts));
+    }
+
+    public function primaryCodeLabel(): string
+    {
+        $items = $this->relationLoaded('items') ? $this->items : $this->items()->get();
+
+        if ($items->count() === 1) {
+            /** @var LoanItem $only */
+            $only = $items->first();
+
+            return $only->isBulk()
+                ? "{$only->item_code_snapshot} ({$only->qty_borrowed}×)"
+                : $only->item_code_snapshot;
+        }
+
+        if ($items->count() > 1) {
+            return $this->displayCode().' · '.$items->count().' item';
+        }
+
+        return $this->assetItem?->nomor_seri_atau_qr ?? $this->displayCode();
+    }
+
     public function getNamaAlatAttribute(): string
     {
+        $items = $this->relationLoaded('items') ? $this->items : $this->items()->get();
+
+        if ($items->isNotEmpty()) {
+            return $this->itemsSummary();
+        }
+
         return $this->assetItem?->asset?->nama_alat ?? '(unit dihapus)';
     }
 
@@ -89,8 +246,8 @@ class Loan extends Model
     protected static function booted(): void
     {
         static::created(function (Loan $loan): void {
-            if ($loan->status === 'aktif') {
-                $loan->assetItem()->update(['status' => 'dipinjam']);
+            if ($loan->status === self::STATUS_ACTIVE && $loan->asset_item_id) {
+                $loan->assetItem()->update(['status' => AssetItem::STATUS_BORROWED]);
             }
         });
     }

@@ -5,9 +5,11 @@ namespace App\Filament\Resources\AssetItems\Tables;
 use App\Filament\Exports\AssetItemExporter;
 use App\Filament\Imports\AssetItemImporter;
 use App\Models\AssetItem;
+use App\Models\DamageTicket;
 use App\Models\Location;
 use App\Services\ActivityLogger;
 use App\Services\AssetInstallationService;
+use App\Services\DamageTicketService;
 use Filament\Actions\Action;
 use Filament\Actions\ActionGroup;
 use Filament\Actions\BulkAction;
@@ -347,6 +349,45 @@ class AssetItemsTable
                                     ->danger()
                                     ->send();
                             }
+                        }),
+
+                    Action::make('reportDamage')
+                        ->label('Lapor Rusak / Tiket Servis')
+                        ->icon('heroicon-o-wrench-screwdriver')
+                        ->color('warning')
+                        ->visible(fn (AssetItem $record): bool => ! $record->isRetired() && (bool) auth()->user()?->can('create', DamageTicket::class))
+                        ->modalHeading(fn (AssetItem $record): string => "Buat Tiket Kerusakan — {$record->nomor_seri_atau_qr}")
+                        ->schema([
+                            Select::make('severity')
+                                ->label('Tingkat Kerusakan')
+                                ->options(DamageTicket::severityOptions())
+                                ->default(DamageTicket::SEVERITY_LOW)
+                                ->required(),
+
+                            TextInput::make('title')
+                                ->label('Ringkasan Kerusakan / Gejala')
+                                ->placeholder('cth: Port Ether1 mati / Layar bergaris')
+                                ->required()
+                                ->maxLength(180),
+
+                            Textarea::make('description')
+                                ->label('Detail / Kronologi (opsional)')
+                                ->rows(2)
+                                ->maxLength(1000),
+                        ])
+                        ->action(function (AssetItem $record, array $data): void {
+                            $ticket = DamageTicketService::createTicket([
+                                'asset_item_id' => $record->getKey(),
+                                'severity' => (string) ($data['severity'] ?? DamageTicket::SEVERITY_LOW),
+                                'title' => (string) ($data['title'] ?? ''),
+                                'description' => $data['description'] ?? null,
+                            ], auth()->user());
+
+                            Notification::make()
+                                ->title("Tiket {$ticket->ticket_code} dibuat")
+                                ->body("Unit {$record->nomor_seri_atau_qr} masuk karantina rusak & tercatat di menu Tiket Kerusakan.")
+                                ->warning()
+                                ->send();
                         }),
 
                     Action::make('retireUnit')

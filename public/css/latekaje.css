@@ -671,3 +671,59 @@
 .lk-mode-btn.is-active span {
     color: var(--lk-primary-text);
 }
+
+
+/* 7. Fase 3B — Halaman Pengembalian Parsial & Kamera Bukti */
+.lk-return-row {
+    border: 1px solid var(--lk-border-subtle);
+    border-radius: 0.7rem;
+    padding: 0.75rem 0.9rem;
+    background: var(--lk-surface-alt);
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.lk-return-row.is-selected {
+    border-color: var(--lk-primary-border);
+    background: var(--lk-surface);
+}
+.lk-return-check {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.65rem;
+    cursor: pointer;
+}
+.lk-return-check input[type="checkbox"] {
+    width: 1.15rem;
+    height: 1.15rem;
+    margin-top: 0.2rem;
+    accent-color: var(--lk-primary);
+    cursor: pointer;
+}
+.lk-return-controls {
+    margin-top: 0.75rem;
+    padding-top: 0.65rem;
+    border-top: 1px dashed var(--lk-border-subtle);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0.65rem;
+}
+@media (max-width: 640px) {
+    .lk-return-controls {
+        grid-template-columns: 1fr;
+    }
+}
+.lk-camera-upload-box {
+    display: block;
+    text-align: center;
+    padding: 1rem;
+    border: 1.5px dashed var(--lk-border);
+    border-radius: 0.75rem;
+    background: var(--lk-surface-alt);
+    cursor: pointer;
+}
+.lk-photo-preview {
+    width: 100%;
+    max-height: 260px;
+    object-fit: cover;
+    border-radius: 0.65rem;
+    border: 1px solid var(--lk-border);
+}

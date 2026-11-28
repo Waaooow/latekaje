@@ -11,6 +11,7 @@ class ActivityLogPolicy
     public const OPERATIONAL_PREFIXES = [
         'loan.',
         'kit.',
+        'ticket.',
         'asset_item.',
         'bulk_stock.',
         'consumable.',

@@ -5,10 +5,12 @@ namespace App\Services;
 use App\Events\LoanActivityEvent;
 use App\Models\AssetItem;
 use App\Models\BulkStock;
+use App\Models\DamageTicket;
 use App\Models\Kit;
 use App\Models\KitItem;
 use App\Models\Loan;
 use App\Models\LoanItem;
+use App\Models\LoanReturn;
 use App\Models\User;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -650,6 +652,539 @@ class LoanService
     }
 
     /**
+     * Fase 3B — Pengembalian Penuh atau Parsial (Mode Petugas langsung selesai vs Mode Mandiri wajib QR + Foto Kamera -> Antrean Verifikasi).
+     *
+     * Payload:
+     * - returned_by: string (wajib)
+     * - return_relation: 'sendiri'|'wakil'
+     * - scanned_qr: ?string (wajib untuk mandiri)
+     * - photo_path: ?string (path JPEG privat tersanitasi; wajib untuk mandiri)
+     * - received_by: ?string (diabaikan untuk mandiri)
+     * - items: array<int, array{loan_item_id: int, qty: int, condition?: string, damaged_qty?: int, notes?: string}>
+     *
+     * @param  array<string, mixed>  $payload
+     *
+     * @throws ValidationException
+     */
+    public static function submitReturn(Loan $loan, array $payload, ?User $actor = null): LoanReturn
+    {
+        $actor ??= auth()->user();
+        $isSelfReturn = (bool) ($actor?->isBorrower() ?? false);
+
+        if ($isSelfReturn) {
+            abort_unless($actor->ownsLoan($loan), 403, 'Anda tidak memiliki akses pada peminjaman ini.');
+        }
+
+        $returnedBy = trim((string) ($payload['returned_by'] ?? ''));
+        if ($returnedBy === '') {
+            throw ValidationException::withMessages([
+                'returned_by' => __('loans.val_returner_required'),
+            ]);
+        }
+
+        $relation = ($payload['return_relation'] ?? 'sendiri') === 'wakil' ? 'wakil' : 'sendiri';
+        $scannedQr = trim((string) ($payload['scanned_qr'] ?? ''));
+        $photoPath = filled($payload['photo_path'] ?? null) ? trim((string) $payload['photo_path']) : null;
+        $receivedBy = $isSelfReturn ? '' : trim((string) ($payload['received_by'] ?? ($actor?->name ?? '')));
+        $rawItems = is_array($payload['items'] ?? null) ? $payload['items'] : [];
+
+        if ($isSelfReturn && ! $photoPath) {
+            throw ValidationException::withMessages([
+                'photo' => 'Pengembalian mandiri wajib melampirkan foto bukti langsung dari kamera.',
+            ]);
+        }
+
+        if ($isSelfReturn && $scannedQr === '') {
+            throw ValidationException::withMessages([
+                'scanned_qr' => 'Pengembalian mandiri wajib scan ulang QR barang/kit yang dikembalikan.',
+            ]);
+        }
+
+        if ($rawItems === []) {
+            throw ValidationException::withMessages([
+                'items' => 'Pilih minimal 1 barang yang akan dikembalikan.',
+            ]);
+        }
+
+        [$loanReturn, $loanFinalStatus, $isPartial] = DB::transaction(function () use (
+            $loan,
+            $actor,
+            $isSelfReturn,
+            $returnedBy,
+            $relation,
+            $scannedQr,
+            $photoPath,
+            $receivedBy,
+            $rawItems
+        ): array {
+            /** @var Loan $lockedLoan */
+            $lockedLoan = Loan::with(['items.sourceKit', 'items.assetItem.asset', 'items.bulkStock', 'assetItem.asset'])
+                ->lockForUpdate()
+                ->findOrFail($loan->id);
+
+            if ($lockedLoan->status === Loan::STATUS_PENDING_VERIFICATION) {
+                throw ValidationException::withMessages([
+                    'status' => 'Masih ada pengembalian yang sedang menunggu verifikasi Toolman/KKK pada transaksi ini.',
+                ]);
+            }
+
+            if ($lockedLoan->status !== Loan::STATUS_ACTIVE) {
+                throw ValidationException::withMessages([
+                    'status' => __('loans.val_closed'),
+                ]);
+            }
+
+            // Self-heal untuk pinjaman lama yang belum punya baris loan_items
+            if ($lockedLoan->items->isEmpty() && $lockedLoan->asset_item_id) {
+                $lockedLoan->items()->create([
+                    'item_type' => LoanItem::TYPE_UNIT,
+                    'asset_item_id' => $lockedLoan->asset_item_id,
+                    'item_code_snapshot' => (string) ($lockedLoan->assetItem?->nomor_seri_atau_qr ?? 'UNIT-#'.$lockedLoan->asset_item_id),
+                    'item_name_snapshot' => (string) ($lockedLoan->assetItem?->asset?->nama_alat ?? 'Unit'),
+                    'qty_borrowed' => 1,
+                    'qty_returned' => 0,
+                    'status' => LoanItem::STATUS_BORROWED,
+                ]);
+                $lockedLoan->load(['items.sourceKit', 'items.assetItem.asset', 'items.bulkStock']);
+            }
+
+            $itemMap = $lockedLoan->items->keyBy('id');
+            $normalizedItems = [];
+            $acceptedCodes = collect();
+            if (filled($lockedLoan->loan_code)) {
+                $acceptedCodes->push(mb_strtolower((string) $lockedLoan->loan_code));
+            }
+
+            foreach ($rawItems as $entry) {
+                $loanItemId = (int) ($entry['loan_item_id'] ?? 0);
+                /** @var LoanItem|null $li */
+                $li = $itemMap->get($loanItemId);
+                if (! $li) {
+                    continue;
+                }
+
+                $remaining = $li->remainingQty();
+                if ($remaining <= 0) {
+                    continue;
+                }
+
+                $qty = $li->isUnit() ? 1 : max(0, min($remaining, (int) ($entry['qty'] ?? 0)));
+                if ($qty <= 0) {
+                    continue;
+                }
+
+                $condition = in_array($entry['condition'] ?? 'baik', ['baik', 'rusak', 'rusak_total'], true)
+                    ? (string) ($entry['condition'] ?? 'baik')
+                    : 'baik';
+
+                $damagedQty = $li->isBulk()
+                    ? max(0, min($qty, (int) ($entry['damaged_qty'] ?? ($condition !== 'baik' ? $qty : 0))))
+                    : ($condition !== 'baik' ? 1 : 0);
+
+                $normalizedItems[] = [
+                    'loan_item_id' => $li->id,
+                    'item_type' => $li->item_type,
+                    'code' => $li->item_code_snapshot,
+                    'name' => $li->item_name_snapshot,
+                    'qty' => $qty,
+                    'condition' => $condition,
+                    'damaged_qty' => $damagedQty,
+                    'notes' => trim((string) ($entry['notes'] ?? '')),
+                ];
+
+                $acceptedCodes->push(mb_strtolower((string) $li->item_code_snapshot));
+                if ($li->assetItem?->nomor_seri_atau_qr) {
+                    $acceptedCodes->push(mb_strtolower($li->assetItem->nomor_seri_atau_qr));
+                }
+                if ($li->bulkStock?->container_qr) {
+                    $acceptedCodes->push(mb_strtolower($li->bulkStock->container_qr));
+                }
+                if ($li->sourceKit?->code) {
+                    $acceptedCodes->push(mb_strtolower($li->sourceKit->code));
+                }
+            }
+
+            if ($normalizedItems === []) {
+                throw ValidationException::withMessages([
+                    'items' => 'Tidak ada jumlah item valid yang dipilih untuk dikembalikan.',
+                ]);
+            }
+
+            $acceptedCodes = $acceptedCodes->filter()->unique()->values();
+            if ($isSelfReturn && ! $acceptedCodes->contains(mb_strtolower($scannedQr))) {
+                throw ValidationException::withMessages([
+                    'scanned_qr' => 'Kode QR yang discan tidak cocok dengan item/kit yang akan dikembalikan.',
+                ]);
+            }
+
+            $now = now();
+
+            if ($isSelfReturn) {
+                $loanReturn = LoanReturn::create([
+                    'loan_id' => $lockedLoan->id,
+                    'returned_by' => $returnedBy,
+                    'return_relation' => $relation,
+                    'return_method' => 'mandiri',
+                    'status' => LoanReturn::STATUS_PENDING_VERIFICATION,
+                    'photo_path' => $photoPath,
+                    'scanned_qr' => $scannedQr,
+                    'items_payload' => $normalizedItems,
+                    'submitted_by' => $actor?->id,
+                    'submitted_at' => $now,
+                ]);
+
+                $lockedLoan->update([
+                    'status' => Loan::STATUS_PENDING_VERIFICATION,
+                    'return_photo_path' => $photoPath,
+                ]);
+
+                return [$loanReturn, Loan::STATUS_PENDING_VERIFICATION, false];
+            }
+
+            // Mode Petugas: langsung terverifikasi + pulihkan stok & buat tiket rusak bila ada
+            $loanReturn = LoanReturn::create([
+                'loan_id' => $lockedLoan->id,
+                'returned_by' => $returnedBy,
+                'return_relation' => $relation,
+                'return_method' => 'petugas',
+                'status' => LoanReturn::STATUS_VERIFIED,
+                'photo_path' => $photoPath,
+                'scanned_qr' => $scannedQr !== '' ? $scannedQr : null,
+                'items_payload' => $normalizedItems,
+                'submitted_by' => $actor?->id,
+                'submitted_at' => $now,
+                'verified_by' => $actor?->id,
+                'verified_at' => $now,
+            ]);
+
+            $allReturned = self::applyVerifiedReturnItems($lockedLoan, $loanReturn, $normalizedItems, $actor);
+
+            if ($allReturned) {
+                $lockedLoan->update([
+                    'status' => Loan::STATUS_RETURNED,
+                    'tanggal_kembali' => $now,
+                    'returned_by' => $returnedBy,
+                    'return_relation' => $relation,
+                    'return_method' => 'petugas',
+                    'received_by' => $receivedBy !== '' ? $receivedBy : $actor?->name,
+                    'verified_by' => $actor?->id,
+                    'verified_at' => $now,
+                    'return_photo_path' => $photoPath ?: $lockedLoan->return_photo_path,
+                ]);
+
+                return [$loanReturn, Loan::STATUS_RETURNED, false];
+            }
+
+            if ($photoPath) {
+                $lockedLoan->update(['return_photo_path' => $photoPath]);
+            }
+
+            return [$loanReturn, Loan::STATUS_ACTIVE, true];
+        });
+
+        if ($loanFinalStatus === Loan::STATUS_PENDING_VERIFICATION) {
+            ActivityLogger::log(
+                'loan.return_submitted',
+                "Pengajuan kembali mandiri {$loan->displayCode()} ({$loanReturn->totalItemsQty()} item) oleh {$returnedBy} — menunggu verifikasi",
+                $loan,
+                [
+                    'loan_code' => $loan->displayCode(),
+                    'loan_return_id' => $loanReturn->id,
+                    'scanned_qr' => $scannedQr,
+                    'has_photo' => filled($photoPath),
+                    'items_qty' => $loanReturn->totalItemsQty(),
+                ],
+                $actor,
+            );
+        } else {
+            broadcast(new LoanActivityEvent(
+                'return',
+                $loan->id,
+                $loan->displayCode(),
+                $loan->borrower_name,
+                $loan->group,
+                $returnedBy,
+            ))->toOthers();
+
+            ActivityLogger::log(
+                $isPartial ? 'loan.returned_partial' : 'loan.returned',
+                ($isPartial ? 'Pengembalian parsial ' : 'Pengembalian ')."{$loan->displayCode()} ({$loanReturn->totalItemsQty()} item) oleh {$returnedBy}",
+                $loan,
+                [
+                    'loan_code' => $loan->displayCode(),
+                    'loan_return_id' => $loanReturn->id,
+                    'partial' => $isPartial,
+                    'return_method' => 'petugas',
+                    'received_by' => $receivedBy ?: $actor?->name,
+                    'has_photo' => filled($photoPath),
+                ],
+                $actor,
+            );
+        }
+
+        return $loanReturn;
+    }
+
+    /**
+     * Verifikasi pengembalian mandiri oleh KKK, Toolman, atau Super Admin.
+     *
+     * @param  array<string, mixed>  $options
+     *
+     * @throws ValidationException
+     */
+    public static function verifyReturn(LoanReturn $loanReturn, User $verifier, array $options = []): LoanReturn
+    {
+        abort_unless($verifier->is_active && $verifier->canApproveLoans(), 403, 'Hanya KKK, Toolman, atau Super Admin yang dapat memverifikasi pengembalian.');
+
+        $note = trim((string) ($options['verification_note'] ?? ''));
+        $overrides = is_array($options['condition_overrides'] ?? null) ? $options['condition_overrides'] : [];
+
+        [$verifiedReturn, $lockedLoan, $allReturned] = DB::transaction(function () use ($loanReturn, $verifier, $note, $overrides): array {
+            /** @var LoanReturn $lockedReturn */
+            $lockedReturn = LoanReturn::lockForUpdate()->findOrFail($loanReturn->id);
+            if (! $lockedReturn->isPending()) {
+                throw ValidationException::withMessages([
+                    'status' => 'Pengembalian ini sudah diproses sebelumnya.',
+                ]);
+            }
+
+            /** @var Loan $lockedLoan */
+            $lockedLoan = Loan::with(['items.assetItem.asset', 'items.bulkStock'])->lockForUpdate()->findOrFail($lockedReturn->loan_id);
+
+            $itemsPayload = (array) ($lockedReturn->items_payload ?? []);
+            foreach ($itemsPayload as $idx => $entry) {
+                $liId = (int) ($entry['loan_item_id'] ?? 0);
+                if (isset($overrides[$liId]) && is_array($overrides[$liId])) {
+                    $ov = $overrides[$liId];
+                    if (in_array($ov['condition'] ?? '', ['baik', 'rusak', 'rusak_total'], true)) {
+                        $itemsPayload[$idx]['condition'] = (string) $ov['condition'];
+                    }
+                    if (isset($ov['damaged_qty'])) {
+                        $itemsPayload[$idx]['damaged_qty'] = max(0, min((int) $entry['qty'], (int) $ov['damaged_qty']));
+                    } elseif (($itemsPayload[$idx]['item_type'] ?? 'unit') === LoanItem::TYPE_UNIT) {
+                        $itemsPayload[$idx]['damaged_qty'] = $itemsPayload[$idx]['condition'] !== 'baik' ? 1 : 0;
+                    }
+                    if (array_key_exists('notes', $ov)) {
+                        $itemsPayload[$idx]['notes'] = trim((string) $ov['notes']);
+                    }
+                }
+            }
+
+            $now = now();
+            $allReturned = self::applyVerifiedReturnItems($lockedLoan, $lockedReturn, $itemsPayload, $verifier);
+
+            $lockedReturn->update([
+                'status' => LoanReturn::STATUS_VERIFIED,
+                'items_payload' => $itemsPayload,
+                'verified_by' => $verifier->id,
+                'verified_at' => $now,
+                'verification_note' => $note !== '' ? $note : null,
+            ]);
+
+            if ($allReturned) {
+                $lockedLoan->update([
+                    'status' => Loan::STATUS_RETURNED,
+                    'tanggal_kembali' => $now,
+                    'returned_by' => $lockedReturn->returned_by,
+                    'return_relation' => $lockedReturn->return_relation,
+                    'return_method' => 'mandiri',
+                    'received_by' => $verifier->name,
+                    'verified_by' => $verifier->id,
+                    'verified_at' => $now,
+                    'return_photo_path' => $lockedReturn->photo_path ?: $lockedLoan->return_photo_path,
+                ]);
+            } else {
+                $lockedLoan->update([
+                    'status' => Loan::STATUS_ACTIVE,
+                    'return_photo_path' => $lockedReturn->photo_path ?: $lockedLoan->return_photo_path,
+                ]);
+            }
+
+            return [$lockedReturn->fresh(), $lockedLoan->fresh(), $allReturned];
+        });
+
+        broadcast(new LoanActivityEvent(
+            'return',
+            $lockedLoan->id,
+            $lockedLoan->displayCode(),
+            $lockedLoan->borrower_name,
+            $lockedLoan->group,
+            $verifiedReturn->returned_by,
+        ))->toOthers();
+
+        ActivityLogger::log(
+            'loan.return_verified',
+            "Memverifikasi pengembalian {$lockedLoan->displayCode()} (".($allReturned ? 'Lunas' : 'Parsial').") oleh {$verifier->name}",
+            $lockedLoan,
+            [
+                'loan_code' => $lockedLoan->displayCode(),
+                'loan_return_id' => $verifiedReturn->id,
+                'all_returned' => $allReturned,
+                'verified_by' => $verifier->name,
+                'note' => $note !== '' ? $note : null,
+            ],
+            $verifier,
+        );
+
+        return $verifiedReturn;
+    }
+
+    /**
+     * Tolak verifikasi pengembalian mandiri (barang tetap dianggap dipinjam agar peminjam kirim ulang bukti valid).
+     *
+     * @throws ValidationException
+     */
+    public static function rejectReturn(LoanReturn $loanReturn, User $verifier, string $reason): LoanReturn
+    {
+        abort_unless($verifier->is_active && $verifier->canApproveLoans(), 403, 'Hanya KKK, Toolman, atau Super Admin yang dapat menolak verifikasi pengembalian.');
+
+        $reason = trim($reason);
+        if ($reason === '') {
+            throw ValidationException::withMessages([
+                'verification_note' => 'Alasan penolakan verifikasi wajib diisi.',
+            ]);
+        }
+
+        [$rejectedReturn, $lockedLoan] = DB::transaction(function () use ($loanReturn, $verifier, $reason): array {
+            /** @var LoanReturn $lockedReturn */
+            $lockedReturn = LoanReturn::lockForUpdate()->findOrFail($loanReturn->id);
+            if (! $lockedReturn->isPending()) {
+                throw ValidationException::withMessages([
+                    'status' => 'Pengembalian ini sudah diproses sebelumnya.',
+                ]);
+            }
+
+            /** @var Loan $lockedLoan */
+            $lockedLoan = Loan::lockForUpdate()->findOrFail($lockedReturn->loan_id);
+
+            $lockedReturn->update([
+                'status' => LoanReturn::STATUS_REJECTED,
+                'verified_by' => $verifier->id,
+                'verified_at' => now(),
+                'verification_note' => $reason,
+            ]);
+
+            if ($lockedLoan->status === Loan::STATUS_PENDING_VERIFICATION) {
+                $lockedLoan->update(['status' => Loan::STATUS_ACTIVE]);
+            }
+
+            return [$lockedReturn->fresh(), $lockedLoan->fresh()];
+        });
+
+        ActivityLogger::log(
+            'loan.return_rejected',
+            "Menolak verifikasi kembali {$lockedLoan->displayCode()} oleh {$verifier->name}: {$reason}",
+            $lockedLoan,
+            [
+                'loan_code' => $lockedLoan->displayCode(),
+                'loan_return_id' => $rejectedReturn->id,
+                'reason' => $reason,
+            ],
+            $verifier,
+        );
+
+        return $rejectedReturn;
+    }
+
+    /**
+     * Terapkan pemulihan stok & auto-tiket kerusakan untuk daftar item yang terverifikasi kembali.
+     *
+     * @param  array<int, array<string, mixed>>  $itemsPayload
+     */
+    private static function applyVerifiedReturnItems(Loan $lockedLoan, LoanReturn $loanReturn, array $itemsPayload, ?User $actor): bool
+    {
+        $now = now();
+        $itemMap = $lockedLoan->items()->get()->keyBy('id');
+
+        foreach ($itemsPayload as $entry) {
+            /** @var LoanItem|null $li */
+            $li = $itemMap->get((int) ($entry['loan_item_id'] ?? 0));
+            if (! $li) {
+                continue;
+            }
+
+            $remaining = $li->remainingQty();
+            $qty = min($remaining, max(0, (int) ($entry['qty'] ?? 0)));
+            if ($qty <= 0) {
+                continue;
+            }
+
+            $condition = (string) ($entry['condition'] ?? 'baik');
+            $damagedQty = min($qty, max(0, (int) ($entry['damaged_qty'] ?? ($condition !== 'baik' ? $qty : 0))));
+            $goodQty = max(0, $qty - $damagedQty);
+            $notes = trim((string) ($entry['notes'] ?? ''));
+
+            if ($li->isUnit() && $li->asset_item_id) {
+                $unit = AssetItem::lockForUpdate()->find($li->asset_item_id);
+                if ($unit) {
+                    $update = [];
+                    if ($unit->status === AssetItem::STATUS_BORROWED) {
+                        $update['status'] = AssetItem::STATUS_AVAILABLE;
+                    }
+                    if ($condition !== 'baik') {
+                        $update['kondisi'] = $condition === 'rusak_total' ? 'rusak_total' : 'rusak';
+                    }
+                    if ($update !== []) {
+                        $unit->update($update);
+                    }
+
+                    if ($condition !== 'baik') {
+                        DamageTicketService::createTicket([
+                            'asset_item_id' => $unit->id,
+                            'loan_id' => $lockedLoan->id,
+                            'loan_return_id' => $loanReturn->id,
+                            'severity' => $condition === 'rusak_total' ? DamageTicket::SEVERITY_HIGH : DamageTicket::SEVERITY_MEDIUM,
+                            'title' => $notes !== '' ? mb_substr($notes, 0, 175) : "Kerusakan dilaporkan saat kembali {$lockedLoan->displayCode()}",
+                            'description' => "Ditemukan saat pengembalian {$lockedLoan->displayCode()} oleh {$loanReturn->returned_by} ({$lockedLoan->borrower_name} — {$lockedLoan->group}).".($notes !== '' ? "\nCatatan: {$notes}" : ''),
+                            'photo_path' => $loanReturn->photo_path,
+                        ], $actor);
+                    }
+                }
+            } elseif ($li->isBulk() && $li->bulk_stock_id) {
+                $bulk = BulkStock::lockForUpdate()->find($li->bulk_stock_id);
+                if ($bulk) {
+                    $bulk->update([
+                        'available_qty' => (int) $bulk->available_qty + $goodQty,
+                        'damaged_qty' => (int) $bulk->damaged_qty + $damagedQty,
+                        'borrowed_qty' => max(0, (int) $bulk->borrowed_qty - $qty),
+                    ]);
+
+                    if ($damagedQty > 0) {
+                        DamageTicketService::createTicket([
+                            'bulk_stock_id' => $bulk->id,
+                            'loan_id' => $lockedLoan->id,
+                            'loan_return_id' => $loanReturn->id,
+                            'severity' => DamageTicket::SEVERITY_LOW,
+                            'title' => "{$damagedQty}× {$bulk->label} rusak saat pengembalian",
+                            'description' => "Dilaporkan saat pengembalian {$lockedLoan->displayCode()} oleh {$loanReturn->returned_by}.".($notes !== '' ? "\nCatatan: {$notes}" : ''),
+                            'photo_path' => $loanReturn->photo_path,
+                        ], $actor);
+                    }
+                }
+            }
+
+            $newReturned = min((int) $li->qty_borrowed, (int) $li->qty_returned + $qty);
+            $fullyReturned = $newReturned >= (int) $li->qty_borrowed;
+
+            $li->update([
+                'qty_returned' => $newReturned,
+                'status' => $fullyReturned ? LoanItem::STATUS_RETURNED : LoanItem::STATUS_BORROWED,
+                'returned_at' => $fullyReturned ? $now : $li->returned_at,
+                'return_condition' => $condition !== 'baik' ? $condition : ($li->return_condition ?: 'baik'),
+                'return_notes' => $notes !== '' ? $notes : $li->return_notes,
+            ]);
+        }
+
+        // Cek apakah seluruh item transaksi sudah kembali 100%
+        $remainingTotal = 0;
+        foreach ($lockedLoan->items()->get() as $freshItem) {
+            $remainingTotal += $freshItem->remainingQty();
+        }
+
+        return $remainingTotal === 0;
+    }
+
+    /**
      * Helper pinjam 1 unit (kompatibilitas penuh untuk pemanggil & test Fase 1/2).
      * PIN 6 digit sudah tidak wajib (nullable).
      *
@@ -933,11 +1468,19 @@ class LoanService
             /** @var Loan $lockedLoan */
             $lockedLoan = Loan::with('items')->lockForUpdate()->findOrFail($loan->id);
 
-            if ($lockedLoan->status !== Loan::STATUS_ACTIVE) {
+            if (! in_array($lockedLoan->status, [Loan::STATUS_ACTIVE, Loan::STATUS_PENDING_VERIFICATION], true)) {
                 throw ValidationException::withMessages([
                     'qr' => __('loans.val_closed'),
                 ]);
             }
+
+            // Tutup/batalkan antrean verifikasi bila ada sebelum force-close
+            $lockedLoan->pendingReturns()->update([
+                'status' => LoanReturn::STATUS_REJECTED,
+                'verified_by' => auth()->id(),
+                'verified_at' => now(),
+                'verification_note' => 'Ditutup paksa oleh Super Admin',
+            ]);
 
             $now = now();
 

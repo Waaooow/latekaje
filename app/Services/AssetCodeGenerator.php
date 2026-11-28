@@ -6,6 +6,7 @@ use App\Models\Asset;
 use App\Models\AssetCategory;
 use App\Models\AssetItem;
 use App\Models\BulkStock;
+use App\Models\DamageTicket;
 use App\Models\Kit;
 use App\Models\Loan;
 use App\Models\Procurement;
@@ -122,6 +123,27 @@ class AssetCodeGenerator
         $existing = Loan::query()
             ->where('loan_code', 'like', $prefix.'%')
             ->pluck('loan_code');
+
+        $max = 0;
+        foreach ($existing as $code) {
+            if (preg_match('/-(\d+)$/', (string) $code, $m)) {
+                $max = max($max, (int) $m[1]);
+            }
+        }
+
+        return $prefix.str_pad((string) ($max + 1), 4, '0', STR_PAD_LEFT);
+    }
+
+    /**
+     * Generate kode Tiket Kerusakan / Servis: SRVS-YYYY-#### (cth: SRVS-2026-0001).
+     */
+    public static function nextTicketCode(): string
+    {
+        $prefix = 'SRVS-'.date('Y').'-';
+
+        $existing = DamageTicket::query()
+            ->where('ticket_code', 'like', $prefix.'%')
+            ->pluck('ticket_code');
 
         $max = 0;
         foreach ($existing as $code) {

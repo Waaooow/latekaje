@@ -29,6 +29,7 @@ class Loan extends Model
             'tanggal_kembali' => 'datetime',
             'due_at' => 'datetime',
             'approved_at' => 'datetime',
+            'verified_at' => 'datetime',
             'requires_approval' => 'boolean',
         ];
     }
@@ -77,6 +78,26 @@ class Loan extends Model
         return $this->belongsTo(User::class, 'created_by');
     }
 
+    public function verifier(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'verified_by');
+    }
+
+    public function returns(): HasMany
+    {
+        return $this->hasMany(LoanReturn::class)->latest('id');
+    }
+
+    public function pendingReturns(): HasMany
+    {
+        return $this->hasMany(LoanReturn::class)->where('status', LoanReturn::STATUS_PENDING_VERIFICATION);
+    }
+
+    public function damageTickets(): HasMany
+    {
+        return $this->hasMany(DamageTicket::class)->latest('id');
+    }
+
     public function isPendingApproval(): bool
     {
         return $this->status === self::STATUS_PENDING_APPROVAL;
@@ -85,6 +106,52 @@ class Loan extends Model
     public function isActive(): bool
     {
         return $this->status === self::STATUS_ACTIVE;
+    }
+
+    public function isPendingVerification(): bool
+    {
+        return $this->status === self::STATUS_PENDING_VERIFICATION;
+    }
+
+    public function hasPendingVerification(): bool
+    {
+        if ($this->isPendingVerification()) {
+            return true;
+        }
+
+        return $this->relationLoaded('pendingReturns')
+            ? $this->pendingReturns->isNotEmpty()
+            : $this->pendingReturns()->exists();
+    }
+
+    public function hasPartialReturns(): bool
+    {
+        $items = $this->relationLoaded('items') ? $this->items : $this->items()->get();
+        if ($items->isEmpty()) {
+            return false;
+        }
+
+        $totalBorrowed = (int) $items->sum('qty_borrowed');
+        $totalReturned = (int) $items->sum('qty_returned');
+
+        return $totalReturned > 0 && $totalReturned < $totalBorrowed;
+    }
+
+    public function returnProgressLabel(): ?string
+    {
+        $items = $this->relationLoaded('items') ? $this->items : $this->items()->get();
+        if ($items->isEmpty()) {
+            return null;
+        }
+
+        $totalBorrowed = (int) $items->sum('qty_borrowed');
+        $totalReturned = (int) $items->sum('qty_returned');
+
+        if ($totalReturned > 0 && $totalReturned < $totalBorrowed) {
+            return "Kembali sebagian ({$totalReturned}/{$totalBorrowed})";
+        }
+
+        return null;
     }
 
     public function isLongTerm(): bool

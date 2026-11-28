@@ -84,6 +84,11 @@ class AssetItem extends Model
         return $this->hasOne(KitItem::class);
     }
 
+    public function damageTickets(): HasMany
+    {
+        return $this->hasMany(DamageTicket::class)->latest('id');
+    }
+
     public function isInstalled(): bool
     {
         return $this->status === self::STATUS_INSTALLED;

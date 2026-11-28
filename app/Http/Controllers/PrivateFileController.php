@@ -2,7 +2,9 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\DamageTicket;
 use App\Models\Loan;
+use App\Models\LoanReturn;
 use App\Models\Procurement;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
@@ -32,6 +34,40 @@ class PrivateFileController extends Controller
         }
 
         return self::servePrivateImage($disk, $path, 'bukti-pinjam-'.$loan->id.'.jpg');
+    }
+
+    public function loanReturnBatchPhoto(Request $request, LoanReturn $loanReturn): BinaryFileResponse
+    {
+        $loanReturn->loadMissing('loan');
+        abort_unless($loanReturn->loan !== null && (bool) $request->user()?->can('view', $loanReturn->loan), 403);
+
+        $path = trim((string) ($loanReturn->photo_path ?? ''));
+        if ($path === '' || str_contains($path, '..') || str_starts_with($path, '/') || str_starts_with($path, '\\')) {
+            abort(404);
+        }
+
+        if (! Storage::disk('local')->exists($path)) {
+            abort(404);
+        }
+
+        return self::servePrivateImage('local', $path, 'bukti-kembali-'.$loanReturn->id.'.jpg');
+    }
+
+    public function damageTicketPhoto(Request $request, DamageTicket $damageTicket): BinaryFileResponse
+    {
+        $damageTicket->loadMissing('loan');
+        abort_unless((bool) $request->user()?->can('view', $damageTicket), 403);
+
+        $path = trim((string) ($damageTicket->photo_path ?? ''));
+        if ($path === '' || str_contains($path, '..') || str_starts_with($path, '/') || str_starts_with($path, '\\')) {
+            abort(404);
+        }
+
+        if (! Storage::disk('local')->exists($path)) {
+            abort(404);
+        }
+
+        return self::servePrivateImage('local', $path, 'tiket-'.$damageTicket->ticket_code.'.jpg');
     }
 
     public function procurementPhoto(Request $request, Procurement $procurement, int $index): BinaryFileResponse

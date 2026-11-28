@@ -3,13 +3,13 @@
 namespace App\Filament\Resources\Loans\Tables;
 
 use App\Filament\Exports\LoanExporter;
+use App\Filament\Resources\Loans\LoanResource;
 use App\Models\Loan;
+use App\Models\LoanReturn;
 use App\Services\LoanService;
-use App\Services\SecureImageService;
 use Filament\Actions\Action;
 use Filament\Actions\ExportAction;
 use Filament\Actions\Exports\Enums\ExportFormat;
-use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
@@ -31,6 +31,9 @@ class LoansTable
                 'member',
                 'items.sourceKit',
                 'approver',
+                'verifier',
+                'pendingReturns',
+                'returns.verifier',
             ]))
             ->defaultSort('id', 'desc')
             ->columns([
@@ -103,6 +106,12 @@ class LoansTable
                         if ($record->status === Loan::STATUS_REJECTED && filled($record->rejected_reason)) {
                             return 'Alasan: '.$record->rejected_reason;
                         }
+                        if ($record->isPendingVerification()) {
+                            return 'Foto bukti menunggu cek fisik Toolman/KKK';
+                        }
+                        if ($progress = $record->returnProgressLabel()) {
+                            return $progress;
+                        }
                         if ($record->approved_at && $record->approver) {
                             return 'ACC: '.$record->approver->name;
                         }
@@ -130,14 +139,15 @@ class LoansTable
                 SelectFilter::make('status')
                     ->label(__('loans.filter_status'))
                     ->options([
-                        'aktif_dan_acc' => 'Dipinjam & Menunggu ACC',
+                        'aktif_acc_verifikasi' => 'Aktif, Menunggu ACC & Verifikasi',
                         Loan::STATUS_PENDING_APPROVAL => 'Menunggu ACC (Kritis / PJBL)',
+                        Loan::STATUS_PENDING_VERIFICATION => 'Menunggu Verifikasi Kembali',
                         Loan::STATUS_ACTIVE => __('loans.filter_borrowed'),
                         Loan::STATUS_RETURNED => __('loans.filter_returned'),
                         Loan::STATUS_REJECTED => 'Ditolak',
                         'semua' => __('loans.filter_all'),
                     ])
-                    ->default('aktif_dan_acc')
+                    ->default('aktif_acc_verifikasi')
                     ->placeholder(__('loans.filter_all'))
                     ->query(function (Builder $query, array $data): Builder {
                         $value = $data['value'] ?? null;
@@ -146,8 +156,12 @@ class LoansTable
                             return $query;
                         }
 
-                        if ($value === 'aktif_dan_acc') {
-                            return $query->whereIn('status', [Loan::STATUS_PENDING_APPROVAL, Loan::STATUS_ACTIVE]);
+                        if ($value === 'aktif_acc_verifikasi') {
+                            return $query->whereIn('status', [
+                                Loan::STATUS_PENDING_APPROVAL,
+                                Loan::STATUS_ACTIVE,
+                                Loan::STATUS_PENDING_VERIFICATION,
+                            ]);
                         }
 
                         return $query->where('status', $value);
@@ -175,15 +189,18 @@ class LoansTable
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Tutup')
                     ->modalContent(function (Loan $record): HtmlString {
-                        $record->loadMissing(['items.sourceKit', 'approver']);
+                        $record->loadMissing(['items.sourceKit', 'approver', 'returns.verifier']);
                         $rows = '';
                         foreach ($record->items as $li) {
                             $typeBadge = $li->isBulk() ? 'Wadah Massal' : 'Unit Satuan';
                             $kitInfo = $li->sourceKit ? ' · Kit: '.e($li->sourceKit->code) : '';
-                            $qtyInfo = $li->isBulk() ? "{$li->qty_borrowed} pcs (kembali {$li->qty_returned})" : '1 unit';
+                            $qtyInfo = $li->isBulk() ? "{$li->qty_borrowed} pcs (kembali {$li->qty_returned})" : ($li->qty_returned > 0 ? '1/1 kembali' : '0/1 belum');
+                            $condInfo = $li->return_condition && $li->return_condition !== 'baik'
+                                ? ' <span style="color:#dc2626;font-weight:700;">['.e(strtoupper($li->return_condition)).']</span>'
+                                : '';
                             $rows .= '<tr>'
                                 .'<td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;font-family:monospace;font-weight:700;">'.e($li->item_code_snapshot).'</td>'
-                                .'<td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;">'.e($li->item_name_snapshot).'<div style="font-size:11px;color:#6b7280;">'.$typeBadge.$kitInfo.'</div></td>'
+                                .'<td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;">'.e($li->item_name_snapshot).$condInfo.'<div style="font-size:11px;color:#6b7280;">'.$typeBadge.$kitInfo.'</div></td>'
                                 .'<td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;">'.e($qtyInfo).'</td>'
                                 .'<td style="padding:6px 8px;border-bottom:1px solid #e5e7eb;">'.e($li->status).'</td>'
                                 .'</tr>';
@@ -191,6 +208,19 @@ class LoansTable
 
                         if ($rows === '') {
                             $rows = '<tr><td colspan="4" style="padding:8px;color:#6b7280;">'.e($record->nama_alat).'</td></tr>';
+                        }
+
+                        $returnsHtml = '';
+                        if ($record->returns->isNotEmpty()) {
+                            $returnsHtml = '<div style="margin-top:12px;"><strong style="font-size:13px;">Riwayat Pengembalian (Parsial / Verifikasi):</strong><ul style="margin:6px 0 0 16px;font-size:12.5px;">';
+                            foreach ($record->returns as $ret) {
+                                $photoLink = $ret->photo_path
+                                    ? ' · <a href="'.e(route('files.loan-returns.photo', $ret)).'" target="_blank" style="color:#d97706;text-decoration:underline;">Lihat Foto</a>'
+                                    : '';
+                                $noteTxt = $ret->verification_note ? ' — <em>'.e($ret->verification_note).'</em>' : '';
+                                $returnsHtml .= '<li style="margin-bottom:4px;"><strong>'.e($ret->statusLabel()).'</strong> · '.e($ret->returned_by).' ('.$ret->totalItemsQty().' pcs · '.e($ret->submitted_at?->format('d M H:i')).')'.$photoLink.$noteTxt.'</li>';
+                            }
+                            $returnsHtml .= '</ul></div>';
                         }
 
                         $meta = '<div style="margin-bottom:10px;font-size:13px;line-height:1.55;">'
@@ -212,6 +242,7 @@ class LoansTable
                             .'<th style="padding:6px 8px;">Jumlah</th>'
                             .'<th style="padding:6px 8px;">Status</th>'
                             .'</tr></thead><tbody>'.$rows.'</tbody></table></div>'
+                            .$returnsHtml
                         );
                     }),
 
@@ -272,6 +303,134 @@ class LoansTable
                             ->send();
                     }),
 
+                Action::make('verifyReturn')
+                    ->label('Verifikasi Kembali')
+                    ->icon('heroicon-o-shield-check')
+                    ->color('success')
+                    ->visible(fn (Loan $record): bool => $record->hasPendingVerification() && (bool) auth()->user()?->can('approve', $record))
+                    ->modalHeading(fn (Loan $record): string => 'Verifikasi Fisik Pengembalian '.$record->displayCode())
+                    ->modalDescription(function (Loan $record): HtmlString {
+                        /** @var LoanReturn|null $pending */
+                        $pending = $record->pendingReturns->first() ?? $record->pendingReturns()->latest('id')->first();
+                        if (! $pending) {
+                            return new HtmlString('<p>Tidak ada pengajuan pengembalian tertunda.</p>');
+                        }
+
+                        $photoHtml = $pending->photo_path
+                            ? '<div style="margin:8px 0;"><a href="'.e(route('files.loan-returns.photo', $pending)).'" target="_blank">'
+                                .'<img src="'.e(route('files.loan-returns.photo', $pending)).'" alt="Bukti Pengembalian" style="max-height:240px;border-radius:8px;border:1px solid #cbd5e1;" />'
+                                .'</a><div style="font-size:11px;color:#6b7280;margin-top:3px;">Klik foto untuk memperbesar di tab baru.</div></div>'
+                            : '<p style="color:#dc2626;">Tidak ada foto terlampir.</p>';
+
+                        $listHtml = '<ul style="margin:6px 0 0 16px;font-size:13px;">';
+                        foreach ((array) ($pending->items_payload ?? []) as $it) {
+                            $cond = (string) ($it['condition'] ?? 'baik');
+                            $listHtml .= '<li><code>'.e((string) ($it['code'] ?? '-')).'</code> — '.e((string) ($it['name'] ?? '')).' <strong>('.((int) ($it['qty'] ?? 1)).' pcs · '.e($cond).')</strong>'.(filled($it['notes'] ?? null) ? ' — '.e((string) $it['notes']) : '').'</li>';
+                        }
+                        $listHtml .= '</ul>';
+
+                        return new HtmlString(
+                            '<div style="font-size:13px;line-height:1.5;">'
+                            .'<div><strong>Dikembalikan oleh:</strong> '.e($pending->returned_by).' ('.e($pending->return_relation).') · <strong>QR Scan:</strong> <code>'.e((string) ($pending->scanned_qr ?: '-')).'</code></div>'
+                            .$listHtml
+                            .$photoHtml
+                            .'</div>'
+                        );
+                    })
+                    ->schema(function (Loan $record): array {
+                        /** @var LoanReturn|null $pending */
+                        $pending = $record->pendingReturns->first() ?? $record->pendingReturns()->latest('id')->first();
+                        $itemOptions = [];
+                        foreach ((array) ($pending?->items_payload ?? []) as $it) {
+                            $liId = (int) ($it['loan_item_id'] ?? 0);
+                            if ($liId > 0) {
+                                $itemOptions[$liId] = ($it['code'] ?? '').' — '.($it['name'] ?? '');
+                            }
+                        }
+
+                        return [
+                            Select::make('damaged_loan_item_id')
+                                ->label('Laporkan Barang Rusak Saat Cek Fisik? (opsional)')
+                                ->options($itemOptions)
+                                ->placeholder('Semua barang baik — tidak perlu tiket kerusakan')
+                                ->searchable(),
+
+                            Select::make('damaged_condition')
+                                ->label('Tingkat Kerusakan (jika pilih barang di atas)')
+                                ->options([
+                                    'rusak' => 'Rusak Ringan/Sedang (Buka Tiket Servis)',
+                                    'rusak_total' => 'Rusak Berat / Total (Kandidat Afkir)',
+                                ])
+                                ->default('rusak'),
+
+                            TextInput::make('verification_note')
+                                ->label('Catatan Verifikasi / Kerusakan (opsional)')
+                                ->placeholder('cth: Fisik lengkap dan berfungsi normal')
+                                ->maxLength(255),
+                        ];
+                    })
+                    ->action(function (Loan $record, array $data): void {
+                        $user = auth()->user();
+                        abort_unless($user !== null && $user->canApproveLoans(), 403);
+
+                        $pending = $record->pendingReturns()->latest('id')->firstOrFail();
+
+                        $overrides = [];
+                        if (filled($data['damaged_loan_item_id'] ?? null)) {
+                            $liId = (int) $data['damaged_loan_item_id'];
+                            $overrides[$liId] = [
+                                'condition' => (string) ($data['damaged_condition'] ?? 'rusak'),
+                                'notes' => (string) ($data['verification_note'] ?? 'Kerusakan ditemukan saat verifikasi petugas'),
+                            ];
+                        }
+
+                        LoanService::verifyReturn($pending, $user, [
+                            'verification_note' => (string) ($data['verification_note'] ?? ''),
+                            'condition_overrides' => $overrides,
+                        ]);
+
+                        Notification::make()
+                            ->title("Pengembalian {$record->displayCode()} terverifikasi")
+                            ->body($overrides !== [] ? 'Stok diperbarui dan Tiket Kerusakan otomatis dibuat.' : 'Stok barang telah dipulihkan.')
+                            ->success()
+                            ->send();
+                    }),
+
+                Action::make('rejectReturn')
+                    ->label('Tolak Kembali')
+                    ->icon('heroicon-o-arrow-uturn-left')
+                    ->color('danger')
+                    ->visible(fn (Loan $record): bool => $record->hasPendingVerification() && (bool) auth()->user()?->can('approve', $record))
+                    ->modalHeading(fn (Loan $record): string => 'Tolak Verifikasi Pengembalian '.$record->displayCode())
+                    ->schema([
+                        Textarea::make('verification_note')
+                            ->label('Alasan Penolakan')
+                            ->placeholder('cth: Foto buram / adaptor belum dikembalikan bersama router')
+                            ->required()
+                            ->maxLength(255)
+                            ->rows(2),
+                    ])
+                    ->action(function (Loan $record, array $data): void {
+                        $user = auth()->user();
+                        abort_unless($user !== null && $user->canApproveLoans(), 403);
+
+                        $pending = $record->pendingReturns()->latest('id')->firstOrFail();
+                        LoanService::rejectReturn($pending, $user, (string) ($data['verification_note'] ?? ''));
+
+                        Notification::make()
+                            ->title("Verifikasi kembali {$record->displayCode()} ditolak")
+                            ->body('Status transaksi dikembalikan ke Dipinjam agar peminjam melengkapi pengembalian.')
+                            ->warning()
+                            ->send();
+                    }),
+
+                Action::make('kembalikan')
+                    ->label(__('loans.action_return'))
+                    ->icon('heroicon-o-check-circle')
+                    ->color('success')
+                    ->visible(fn (Loan $record): bool => $record->isActive() && (bool) auth()->user()?->can('view', $record))
+                    ->url(fn (Loan $record): string => LoanResource::getUrl('return', ['record' => $record])),
+
                 Action::make('lihatFoto')
                     ->label(__('loans.action_view_photo'))
                     ->icon('heroicon-o-photo')
@@ -284,7 +443,7 @@ class LoansTable
                     ->label(__('loans.action_force_close'))
                     ->icon('heroicon-o-bolt')
                     ->color('danger')
-                    ->visible(fn (Loan $record): bool => $record->isActive() && (bool) auth()->user()?->isSuperadmin())
+                    ->visible(fn (Loan $record): bool => ($record->isActive() || $record->isPendingVerification()) && (bool) auth()->user()?->isSuperadmin())
                     ->requiresConfirmation()
                     ->modalHeading(__('loans.force_close_heading'))
                     ->modalDescription(__('loans.force_close_desc'))
@@ -309,120 +468,6 @@ class LoansTable
 
                         Notification::make()
                             ->title(__('loans.force_closed_title'))
-                            ->success()
-                            ->send();
-                    }),
-
-                Action::make('kembalikan')
-                    ->label(__('loans.action_return'))
-                    ->icon('heroicon-o-check-circle')
-                    ->color('success')
-                    ->visible(fn (Loan $record): bool => $record->isActive() && (bool) auth()->user()?->can('view', $record))
-                    ->modalHeading(fn (Loan $record): string => __('loans.return_modal_heading').' — '.$record->displayCode())
-                    ->modalDescription(function (Loan $record): HtmlString {
-                        $itemNote = $record->items->count() > 1
-                            ? '<p class="lk-hint" style="margin-bottom:0.5rem;"><strong>Transaksi '.$record->items->count().' item:</strong> scan salah satu QR Unit / QR Kit / QR Wadah untuk memverifikasi pengembalian seluruh isi transaksi.</p>'
-                            : '';
-
-                        return new HtmlString($itemNote.'
-                            <div x-data="latekajeScanner(\'reader-table-return\', \'qr-table-return-field\')" x-init="init()" style="margin-bottom: 0.75rem;">
-                                <div id="reader-table-return" class="lk-reader"></div>
-                                <p class="lk-status" x-text="status"></p>
-                                <p class="lk-error" x-show="error" x-text="error"></p>
-                                <div class="lk-row" x-show="cameras.length > 1" style="grid-template-columns: 1fr;">
-                                    <select x-model="cameraId" @change="restart()" class="lk-select">
-                                        <template x-for="c in cameras" :key="c.id"><option :value="c.id" x-text="c.label || c.id"></option></template>
-                                    </select>
-                                </div>
-                                <div class="lk-row">
-                                    <button type="button" @click="restart()" class="lk-btn lk-btn-primary">'.__('loans.scan_retry').'</button>
-                                    <button type="button" @click="stop()" class="lk-btn">'.__('loans.camera_off').'</button>
-                                </div>
-                                <p class="lk-hint">'.__('loans.scan_hint_table').'</p>
-                            </div>
-                        ');
-                    })
-                    ->schema([
-                        TextInput::make('nomor_seri_atau_qr')
-                            ->label(__('loans.form_qr_label'))
-                            ->placeholder('Scan / ketik QR Unit, Kit, Wadah, atau Kode Transaksi')
-                            ->required()
-                            ->live()
-                            ->extraAttributes(['id' => 'qr-table-return-field']),
-
-                        TextInput::make('returned_by')
-                            ->label(__('loans.form_returned_by_label'))
-                            ->required()
-                            ->placeholder(__('loans.form_returned_by_placeholder'))
-                            ->default(function () {
-                                $user = auth()->user();
-
-                                if ($user && ($user->member_id || $user->code)) {
-                                    return $user->member?->name ?? $user->name;
-                                }
-
-                                return null;
-                            }),
-
-                        Select::make('return_relation')
-                            ->label(__('loans.form_relation_label'))
-                            ->options([
-                                'sendiri' => __('loans.form_relation_self'),
-                                'wakil' => __('loans.form_relation_proxy'),
-                            ])
-                            ->default('sendiri')
-                            ->required(),
-
-                        TextInput::make('received_by')
-                            ->label(__('loans.form_received_by_label'))
-                            ->placeholder(__('loans.form_received_by_placeholder'))
-                            ->default(fn () => ! auth()->user()?->isBorrower() ? auth()->user()?->name : null)
-                            ->visible(fn (): bool => ! auth()->user()?->isBorrower()),
-
-                        FileUpload::make('return_photo_path')
-                            ->label(__('loans.form_photo_label'))
-                            ->image()
-                            ->disk('local')
-                            ->directory('returns/raw')
-                            ->visibility('private')
-                            ->acceptedFileTypes(['image/jpeg', 'image/png', 'image/webp'])
-                            ->maxSize(4096),
-                    ])
-                    ->action(function (Loan $record, array $data): void {
-                        $user = auth()->user();
-                        abort_unless($user !== null && (! $user->isBorrower() || $user->ownsLoan($record)), 403);
-
-                        // Anti-spoofing: peminjam tidak boleh mengisi received_by (metode petugas).
-                        $receivedBy = $user->isBorrower() ? '' : (string) ($data['received_by'] ?? '');
-
-                        $photoPath = $data['return_photo_path'] ?? null;
-
-                        try {
-                            if (filled($photoPath) && is_string($photoPath)) {
-                                $photoPath = SecureImageService::sanitizeStoredImage($photoPath, 'local', 'returns');
-                            }
-
-                            LoanService::returnLoan($record, [
-                                'qr' => (string) ($data['nomor_seri_atau_qr'] ?? ''),
-                                'returned_by' => (string) ($data['returned_by'] ?? ''),
-                                'return_relation' => (string) ($data['return_relation'] ?? 'sendiri'),
-                                'received_by' => $receivedBy,
-                                'return_photo_path' => $photoPath,
-                            ]);
-                        } catch (ValidationException $e) {
-                            Notification::make()
-                                ->title(__('loans.return_failed_title'))
-                                ->body(collect($e->errors())->flatten()->implode(' '))
-                                ->danger()
-                                ->persistent()
-                                ->send();
-
-                            throw $e;
-                        }
-
-                        Notification::make()
-                            ->title(__('loans.returned_title'))
-                            ->body(__('loans.returned_body', ['name' => $record->borrower_name]))
                             ->success()
                             ->send();
                     }),

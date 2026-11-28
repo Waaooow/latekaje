@@ -5,6 +5,7 @@ namespace App\Filament\Resources\Loans;
 use App\Filament\Resources\Loans\Pages\CreateLoan;
 use App\Filament\Resources\Loans\Pages\EditLoan;
 use App\Filament\Resources\Loans\Pages\ListLoans;
+use App\Filament\Resources\Loans\Pages\ReturnLoan;
 use App\Filament\Resources\Loans\Schemas\LoanForm;
 use App\Filament\Resources\Loans\Tables\LoansTable;
 use App\Models\Loan;
@@ -52,7 +53,9 @@ class LoanResource extends Resource
             return null;
         }
 
-        $pending = Loan::query()->where('status', Loan::STATUS_PENDING_APPROVAL)->count();
+        $pending = Loan::query()
+            ->whereIn('status', [Loan::STATUS_PENDING_APPROVAL, Loan::STATUS_PENDING_VERIFICATION])
+            ->count();
 
         return $pending > 0 ? (string) $pending : null;
     }
@@ -106,6 +109,7 @@ class LoanResource extends Resource
         return [
             'index' => ListLoans::route('/'),
             'create' => CreateLoan::route('/create'),
+            'return' => ReturnLoan::route('/{record}/return'),
             'edit' => EditLoan::route('/{record}/edit'),
         ];
     }

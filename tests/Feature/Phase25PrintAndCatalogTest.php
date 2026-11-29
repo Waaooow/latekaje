@@ -210,10 +210,10 @@ class Phase25PrintAndCatalogTest extends TestCase
                 @unlink($tmpXlsx);
             }
 
-            // 6b. Uji UI toolbar Opsi 2: tombol utama P-touch 6 (.lbxs) + Excel Cadangan (.xlsx), tanpa tombol CSV
+            // 6b. Uji UI toolbar Opsi A: tombol utama Paket P-touch (.zip) + Excel Cadangan (.xlsx), tanpa tombol CSV
             $this->get('/print-qr?ids='.$unit->id.'&preset=medium_24')
                 ->assertOk()
-                ->assertSee('P-touch 6 (.lbxs)')
+                ->assertSee('Paket P-touch (.zip)')
                 ->assertSee('Excel Cadangan (.xlsx)')
                 ->assertDontSee('CSV P-touch (.csv)');
 
@@ -402,11 +402,120 @@ class Phase25PrintAndCatalogTest extends TestCase
                 } finally {
                     @unlink($tmpLbxsLoc);
                 }
+
+                // 6g. Paket ZIP (.lbx 1 stiker + data .xlsx + CARA-CETAK.txt) — Opsi A
+                foreach ([
+                    'micro_12x12' => ['preset' => 'micro_12x12', 'height' => '45.2pt'],
+                    'mini_12' => ['preset' => 'mini_12', 'height' => '124.6pt'],
+                    'flag_12' => ['preset' => 'flag_12', 'height' => '215.3pt'],
+                    'medium_24' => ['preset' => 'medium_24', 'height' => '167.1pt'],
+                    'detail_a4' => ['preset' => 'medium_24', 'height' => '167.1pt'],
+                ] as $presetParam => $expect) {
+                    $zipRes = $this->get('/print-qr/export-ptouch-zip?ids='.$unit->id.','.$unit2->id.'&preset='.$presetParam.'&show_location=0');
+                    $zipRes->assertOk();
+                    $zipRes->assertHeader('X-Content-Type-Options', 'nosniff');
+                    $this->assertStringContainsString('application/zip', (string) $zipRes->headers->get('Content-Type'));
+                    $this->assertStringContainsString('.zip', (string) $zipRes->headers->get('Content-Disposition'));
+
+                    $tmpZip = tempnam(sys_get_temp_dir(), 'ptouch_pkg_test_').'.zip';
+                    $tmpInnerLbx = tempnam(sys_get_temp_dir(), 'ptouch_inner_lbx_').'.lbx';
+                    $tmpInnerXlsx = tempnam(sys_get_temp_dir(), 'ptouch_inner_xlsx_').'.xlsx';
+                    file_put_contents($tmpZip, $zipRes->getContent());
+                    try {
+                        $outer = new \ZipArchive;
+                        $this->assertTrue($outer->open($tmpZip) === true, "ZIP {$presetParam} gagal dibuka");
+
+                        $lbxName = "template-{$expect['preset']}.lbx";
+                        $xlsxName = "data-{$expect['preset']}.xlsx";
+                        $innerLbxBytes = $outer->getFromName($lbxName);
+                        $innerXlsxBytes = $outer->getFromName($xlsxName);
+                        $readmeTxt = $outer->getFromName('CARA-CETAK.txt');
+                        $outer->close();
+
+                        $this->assertIsString($innerLbxBytes);
+                        $this->assertIsString($innerXlsxBytes);
+                        $this->assertIsString($readmeTxt);
+                        $this->assertStringContainsString($lbxName, $readmeTxt);
+                        $this->assertStringContainsString($xlsxName, $readmeTxt);
+
+                        file_put_contents($tmpInnerLbx, $innerLbxBytes);
+                        $innerLbxZip = new \ZipArchive;
+                        $this->assertTrue($innerLbxZip->open($tmpInnerLbx) === true);
+                        $innerLabelXml = (string) $innerLbxZip->getFromName('label.xml');
+                        $innerPropXml = (string) $innerLbxZip->getFromName('prop.xml');
+                        $innerLbxZip->close();
+
+                        $this->assertStringContainsString('height="'.$expect['height'].'"', $innerLabelXml);
+                        $this->assertStringContainsString('protocol="QRCODE"', $innerLabelXml);
+                        $this->assertStringNotContainsString('Box Sensor 1', $innerLabelXml);
+
+                        $dom = new \DOMDocument;
+                        $this->assertTrue($dom->loadXML($innerLabelXml));
+                        $xpath = new \DOMXPath($dom);
+                        $xpath->registerNamespace('pt', \App\Services\PtouchLbxService::NS_PT);
+                        $xpath->registerNamespace('text', \App\Services\PtouchLbxService::NS_TEXT);
+                        foreach ($xpath->query('//text:text') as $textNode) {
+                            $dataText = $xpath->query('./pt:data', $textNode)->item(0)?->textContent ?? '';
+                            $charLen = (int) ($xpath->query('./text:stringItem', $textNode)->item(0)?->attributes?->getNamedItem('charLen')?->nodeValue ?? -1);
+                            $this->assertSame(mb_strlen($dataText, 'UTF-8'), $charLen);
+                        }
+                        $propDom = new \DOMDocument;
+                        $this->assertTrue($propDom->loadXML($innerPropXml));
+
+                        file_put_contents($tmpInnerXlsx, $innerXlsxBytes);
+                        $loadedXlsx = \PhpOffice\PhpSpreadsheet\IOFactory::load($tmpInnerXlsx);
+                        $sheet = $loadedXlsx->getSheetByName('DATA_PTOUCH');
+                        $this->assertNotNull($sheet);
+                        $this->assertSame('QR_CODE', $sheet->getCell('A1')->getValue());
+                        $this->assertSame('SHORT_CODE', $sheet->getCell('K1')->getValue());
+                        $this->assertSame('META_INFO', $sheet->getCell('L1')->getValue());
+                        $codesInSheet = [
+                            (string) $sheet->getCell('A2')->getValue(),
+                            (string) $sheet->getCell('A3')->getValue(),
+                        ];
+                        $this->assertContains('TJKT-IOT-8801', $codesInSheet);
+                        $this->assertContains('TJKT-IOT-8802', $codesInSheet);
+                        $this->assertSame("'=FormulaInject Test Sensor", $sheet->getCell('B2')->getValue());
+                        $this->assertStringNotContainsString('Box Sensor', (string) $sheet->getCell('L2')->getValue());
+                    } finally {
+                        @unlink($tmpZip);
+                        @unlink($tmpInnerLbx);
+                        @unlink($tmpInnerXlsx);
+                    }
+                }
+
+                // Opsi show_location=1 menampilkan lokasi di label.xml & META_INFO pada paket ZIP
+                $zipLocRes = $this->get('/print-qr/export-ptouch-zip?ids='.$unit->id.','.$unit2->id.'&preset=medium_24&show_location=1');
+                $zipLocRes->assertOk();
+                $tmpZipLoc = tempnam(sys_get_temp_dir(), 'ptouch_pkg_loc_').'.zip';
+                $tmpLbxInZip = tempnam(sys_get_temp_dir(), 'ptouch_pkg_loc_lbx_').'.lbx';
+                $tmpXlsxInZip = tempnam(sys_get_temp_dir(), 'ptouch_pkg_loc_xlsx_').'.xlsx';
+                file_put_contents($tmpZipLoc, $zipLocRes->getContent());
+                try {
+                    $outerLoc = new \ZipArchive;
+                    $outerLoc->open($tmpZipLoc);
+                    file_put_contents($tmpLbxInZip, (string) $outerLoc->getFromName('template-medium_24.lbx'));
+                    file_put_contents($tmpXlsxInZip, (string) $outerLoc->getFromName('data-medium_24.xlsx'));
+                    $outerLoc->close();
+
+                    $lbxLoc = new \ZipArchive;
+                    $lbxLoc->open($tmpLbxInZip);
+                    $xmlLoc = (string) $lbxLoc->getFromName('label.xml');
+                    $lbxLoc->close();
+                    $this->assertTrue(str_contains($xmlLoc, 'Box Sensor 1') || str_contains($xmlLoc, 'Box Sensor 2'));
+
+                    $sheetLoc = \PhpOffice\PhpSpreadsheet\IOFactory::load($tmpXlsxInZip)->getSheetByName('DATA_PTOUCH');
+                    $this->assertStringContainsString('Box Sensor', (string) $sheetLoc->getCell('L2')->getValue());
+                } finally {
+                    @unlink($tmpZipLoc);
+                    @unlink($tmpLbxInZip);
+                    @unlink($tmpXlsxInZip);
+                }
             } finally {
                 $unit2->delete();
             }
 
-            // 7. Borrower (users) wajib ditolak 403 untuk Export CSV, Excel, LBX, & LBXS P-touch
+            // 7. Borrower (users) wajib ditolak 403 untuk seluruh endpoint Export P-touch
             $this->flushSession();
             $this->actingAs($borrower)
                 ->get('/print-qr/export-ptouch?ids=all')
@@ -419,6 +528,9 @@ class Phase25PrintAndCatalogTest extends TestCase
                 ->assertForbidden();
             $this->actingAs($borrower)
                 ->get('/print-qr/export-ptouch-lbxs?ids=all')
+                ->assertForbidden();
+            $this->actingAs($borrower)
+                ->get('/print-qr/export-ptouch-zip?ids=all')
                 ->assertForbidden();
         } finally {
             ActivityLog::whereIn('action', ['qr.printed', 'qr.ptouch_exported'])

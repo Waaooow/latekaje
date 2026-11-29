@@ -19,6 +19,8 @@ Route::middleware(['auth', EnsureUserIsActive::class])->group(function (): void 
         ->name('print.qr.export-ptouch-lbx');
     Route::get('/print-qr/export-ptouch-lbxs', [PrintQrController::class, 'exportPtouchLbxs'])
         ->name('print.qr.export-ptouch-lbxs');
+    Route::get('/print-qr/export-ptouch-zip', [PrintQrController::class, 'exportPtouchZip'])
+        ->name('print.qr.export-ptouch-zip');
 
     Route::get('/files/loans/{loan}/return-photo', [PrivateFileController::class, 'loanReturnPhoto'])
         ->name('files.loans.return-photo');

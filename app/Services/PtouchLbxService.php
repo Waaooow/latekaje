@@ -229,6 +229,81 @@ class PtouchLbxService
     }
 
     /**
+     * Paket ZIP siap pakai berisi 1 template stiker (.lbx), file data Excel (.xlsx), dan panduan singkat.
+     *
+     * @param  Collection<int, array<string, mixed>>  $labels
+     * @return array{binary: string, extension: string, mime: string, preset: string}
+     */
+    public function buildBundleZipPackage(Collection $labels, string $preset, string $xlsxBinary, bool $showLocation = false): array
+    {
+        $thermalPreset = $this->resolveThermalPreset($preset);
+        $geom = self::PRESET_GEOMETRY[$thermalPreset];
+        $sampleLabel = $labels->values()->first() ?? [
+            'code' => 'TJKT-NET-0001',
+            'name' => 'Perangkat TJKT',
+            'asset_code' => 'TJKT-NET-001',
+            'category_code' => 'NET',
+            'factory_sn' => '',
+            'meta' => '',
+            'year' => now()->format('Y'),
+            'is_critical' => false,
+        ];
+
+        $templateLbx = $this->buildLbxBinary(collect([$sampleLabel]), $thermalPreset, $showLocation);
+
+        $mappingHint = match ($thermalPreset) {
+            'micro_12x12' => 'kolom QR_CODE ke objek QR dan SHORT_CODE ke teks kode pendek',
+            'medium_24' => 'kolom QR_CODE ke QR & teks kode, HEADER ke judul atas, NAMA_ALAT ke nama alat, dan META_INFO ke baris keterangan bawah',
+            default => 'kolom QR_CODE ke objek QR & teks kode, HEADER ke judul atas, dan NAMA_ALAT ke nama alat',
+        };
+
+        $readme = "Paket Cetak Brother P-touch Editor 6 — INVENTARIS TJKT\r\n"
+            ."Preset      : {$thermalPreset} (Pita TZe {$geom['tape_mm']}mm)\r\n"
+            ."Total Data  : {$labels->count()} label\r\n\r\n"
+            ."Isi Folder:\r\n"
+            ."1. template-{$thermalPreset}.lbx  -> Desain 1 stiker presisi (Auto-Cut per stiker).\r\n"
+            ."2. data-{$thermalPreset}.xlsx     -> Tabel Excel berisi seluruh data label.\r\n\r\n"
+            ."Cara Cetak:\r\n"
+            ."1. Ekstrak file ZIP ini ke satu folder.\r\n"
+            ."2. Buka template-{$thermalPreset}.lbx di Brother P-touch Editor 6.\r\n"
+            ."3. Klik menu Database -> Connect / Hubungkan -> pilih file data-{$thermalPreset}.xlsx di folder yang sama (centang Baris pertama berisi nama kolom / Header Row Contains Field Names).\r\n"
+            ."4. Hubungkan / Merge {$mappingHint}.\r\n"
+            ."5. Klik Print -> pilih Semua Data (All Records) dengan Auto-Cut / Half-Cut aktif di PT-P750W.\r\n";
+
+        $tmpZip = tempnam(sys_get_temp_dir(), 'ptouch_bundle_zip_');
+        if ($tmpZip === false) {
+            throw new RuntimeException('Gagal membuat file sementara paket ZIP P-touch.');
+        }
+
+        $zip = new ZipArchive;
+        if ($zip->open($tmpZip, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+            @unlink($tmpZip);
+            throw new RuntimeException('Gagal membuka ZipArchive untuk paket P-touch.');
+        }
+
+        try {
+            $zip->addFromString("template-{$thermalPreset}.lbx", $templateLbx);
+            $zip->addFromString("data-{$thermalPreset}.xlsx", $xlsxBinary);
+            $zip->addFromString('CARA-CETAK.txt', $readme);
+            $zip->close();
+
+            $binary = file_get_contents($tmpZip);
+            if ($binary === false) {
+                throw new RuntimeException('Gagal membaca arsip ZIP paket P-touch.');
+            }
+
+            return [
+                'binary' => $binary,
+                'extension' => 'zip',
+                'mime' => 'application/zip',
+                'preset' => $thermalPreset,
+            ];
+        } finally {
+            @unlink($tmpZip);
+        }
+    }
+
+    /**
      * Prototipe generator Brother P-touch Editor 6 (.lbxs — 1 Template + Database CSV tertanam).
      *
      * Berisi 1 desain label tunggal (ukuran persis 1 stiker agar Auto-Cut berjalan per label)

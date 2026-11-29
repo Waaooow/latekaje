@@ -30,7 +30,7 @@
 
         $labelIds = $labels->pluck('id')->values()->all();
         $unprintedInView = $labels->filter(fn (array $l) => empty($l['printed_at']))->count();
-        $ptouchLbxsUrl = route('print.qr.export-ptouch-lbxs', array_merge(request()->query(), [
+        $ptouchZipUrl = route('print.qr.export-ptouch-zip', array_merge(request()->query(), [
             'preset' => $activePreset,
             'show_location' => $showLocation ? '1' : '0',
         ]));
@@ -589,8 +589,8 @@
                 @endif
 
                 @if ($labels->isNotEmpty())
-                    <a href="{{ $ptouchLbxsUrl }}" class="btn btn-blue" title="Unduh file Brother P-touch Editor 6 (.lbxs) berisi 1 template stiker + database CSV tertanam untuk Auto-Cut per label">
-                        ⬇ P-touch 6 (.lbxs)
+                    <a href="{{ $ptouchZipUrl }}" class="btn btn-blue" title="Unduh paket ZIP berisi 1 template stiker (.lbx) + data Excel (.xlsx) siap hubungkan database di Brother P-touch Editor 6">
+                        ⬇ Paket P-touch (.zip)
                     </a>
                     <a href="{{ $ptouchXlsxUrl }}" class="btn btn-dark" title="Cadangan Excel (.xlsx) untuk cetak massal 100+ label via Database Connect di P-touch Editor">
                         ⬇ Excel Cadangan (.xlsx)
@@ -688,7 +688,7 @@
                 </div>
             @else
                 <div>
-                    <strong>Mode Pita Thermal ({{ $presetMeta['tape'] }}):</strong> {{ $presetMeta['paper_hint'] }} — atau klik <strong>P-touch 6 (.lbxs)</strong> (1 template + database tertanam untuk Auto-Cut per stiker di <strong>Brother P-touch Editor 6</strong>).
+                    <strong>Mode Pita Thermal ({{ $presetMeta['tape'] }}):</strong> {{ $presetMeta['paper_hint'] }} — atau klik <strong>Paket P-touch (.zip)</strong> untuk mengunduh 1 template stiker (.lbx) + data Excel (.xlsx) siap Auto-Cut di <strong>Brother P-touch Editor 6</strong>.
                 </div>
             @endif
             <div>

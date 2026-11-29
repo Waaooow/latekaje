@@ -200,26 +200,7 @@ class PrintQrController extends Controller
             ['type' => $resolved['printType'], 'format' => 'xlsx', 'count' => $labels->count()],
         );
 
-        $spreadsheet = new Spreadsheet;
-        $sheet = $spreadsheet->getActiveSheet();
-        $sheet->setTitle('DATA_PTOUCH');
-
-        $headers = self::ptouchHeaders();
-        foreach ($headers as $colIndex => $header) {
-            $colLetter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($colIndex + 1);
-            $sheet->setCellValueExplicit("{$colLetter}1", $header, DataType::TYPE_STRING);
-            $sheet->getStyle("{$colLetter}1")->getFont()->setBold(true);
-            $sheet->getColumnDimension($colLetter)->setAutoSize(true);
-        }
-
-        $rowNum = 2;
-        foreach ($labels as $label) {
-            foreach (self::ptouchRow($label) as $colIndex => $val) {
-                $colLetter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($colIndex + 1);
-                $sheet->setCellValueExplicit("{$colLetter}{$rowNum}", $val, DataType::TYPE_STRING);
-            }
-            $rowNum++;
-        }
+        $spreadsheet = $this->buildPtouchSpreadsheet($labels);
 
         $filename = 'ptouch-tjkt-'.now()->format('Ymd-His').'.xlsx';
 
@@ -229,6 +210,66 @@ class PrintQrController extends Controller
             $spreadsheet->disconnectWorksheets();
         }, $filename, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    public function exportPtouchZip(Request $request, PtouchLbxService $lbxService): Response
+    {
+        abort_unless(Gate::allows('print', AssetItem::class), 403);
+
+        $resolved = $this->resolveLabels($request);
+        /** @var Collection<int, array<string, mixed>> $labels */
+        $labels = $resolved['labels'];
+        abort_if($labels->isEmpty(), 404, 'Tidak ada label QR untuk diekspor.');
+
+        $requestedPreset = (string) $request->query('preset', 'auto');
+        $activePreset = $this->resolvePreset($requestedPreset, $labels);
+        $showLocation = $request->has('show_location')
+            ? $request->boolean('show_location')
+            : in_array($resolved['printType'], ['bulk', 'kit'], true);
+
+        $spreadsheet = $this->buildPtouchSpreadsheet($labels, $showLocation, includeExtraCols: true);
+        $tmpXlsx = tempnam(sys_get_temp_dir(), 'ptouch_bundle_xlsx_');
+        if ($tmpXlsx === false) {
+            $spreadsheet->disconnectWorksheets();
+            throw new \RuntimeException('Gagal membuat file Excel sementara.');
+        }
+
+        try {
+            $writer = new Xlsx($spreadsheet);
+            $writer->save($tmpXlsx);
+            $xlsxBinary = file_get_contents($tmpXlsx);
+            if ($xlsxBinary === false) {
+                throw new \RuntimeException('Gagal membaca file Excel sementara.');
+            }
+        } finally {
+            $spreadsheet->disconnectWorksheets();
+            @unlink($tmpXlsx);
+        }
+
+        $package = $lbxService->buildBundleZipPackage($labels, $activePreset, $xlsxBinary, $showLocation);
+
+        ActivityLogger::log(
+            'qr.ptouch_exported',
+            "Mengekspor Paket P-touch (.zip) ({$labels->count()} label · {$package['preset']} — {$resolved['contextLabel']})",
+            $resolved['procurement'],
+            [
+                'type' => $resolved['printType'],
+                'format' => 'zip',
+                'preset' => $package['preset'],
+                'show_location' => $showLocation,
+                'count' => $labels->count(),
+            ],
+        );
+
+        $stamp = now()->format('Ymd-His');
+        $filename = "ptouch-tjkt-{$package['preset']}-{$stamp}.zip";
+
+        return response($package['binary'], 200, [
+            'Content-Type' => $package['mime'],
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+            'Cache-Control' => 'private, no-store',
             'X-Content-Type-Options' => 'nosniff',
         ]);
     }
@@ -413,6 +454,74 @@ class PrintQrController extends Controller
             self::csvSafe((string) ($label['default_preset'] ?? 'medium_24')),
             'INVENTARIS TJKT',
         ];
+    }
+
+    /**
+     * @param  Collection<int, array<string, mixed>>  $labels
+     */
+    private function buildPtouchSpreadsheet(Collection $labels, bool $showLocation = false, bool $includeExtraCols = false): Spreadsheet
+    {
+        $spreadsheet = new Spreadsheet;
+        $sheet = $spreadsheet->getActiveSheet();
+        $sheet->setTitle('DATA_PTOUCH');
+
+        $headers = self::ptouchHeaders();
+        if ($includeExtraCols) {
+            $headers[] = 'SHORT_CODE';
+            $headers[] = 'META_INFO';
+        }
+
+        foreach ($headers as $colIndex => $header) {
+            $colLetter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($colIndex + 1);
+            $sheet->setCellValueExplicit("{$colLetter}1", $header, DataType::TYPE_STRING);
+            $sheet->getStyle("{$colLetter}1")->getFont()->setBold(true);
+            $sheet->getColumnDimension($colLetter)->setAutoSize(true);
+        }
+
+        $rowNum = 2;
+        foreach ($labels as $label) {
+            $row = self::ptouchRow($label);
+            if ($includeExtraCols) {
+                $code = (string) ($label['code'] ?? '');
+                $shortCode = preg_replace('/^TJKT-/', '', $code) ?: $code;
+                $metaInfo = $this->resolveMetaInfo($label, $showLocation);
+
+                $row[] = self::csvSafe($shortCode);
+                $row[] = self::csvSafe($metaInfo);
+            }
+
+            foreach ($row as $colIndex => $val) {
+                $colLetter = \PhpOffice\PhpSpreadsheet\Cell\Coordinate::stringFromColumnIndex($colIndex + 1);
+                $sheet->setCellValueExplicit("{$colLetter}{$rowNum}", $val, DataType::TYPE_STRING);
+            }
+            $rowNum++;
+        }
+
+        return $spreadsheet;
+    }
+
+    /**
+     * @param  array<string, mixed>  $label
+     */
+    private function resolveMetaInfo(array $label, bool $showLocation): string
+    {
+        if ($showLocation && ! empty($label['meta'])) {
+            return (string) $label['meta'];
+        }
+
+        if (! empty($label['factory_sn'])) {
+            return 'S/N: '.$label['factory_sn'];
+        }
+
+        if (! empty($label['asset_code'])) {
+            return 'Katalog: '.$label['asset_code'];
+        }
+
+        if (! empty($label['year'])) {
+            return 'Th. '.$label['year'];
+        }
+
+        return '';
     }
 
     /**

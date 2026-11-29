@@ -62,6 +62,7 @@ class AdminPanelProvider extends PanelProvider
                 SubstituteBindings::class,
                 DisableBladeIconComponents::class,
                 DispatchServingFilamentEvent::class,
+                \App\Http\Middleware\EnforceSmartMaintenance::class,
             ])
             ->authMiddleware([
                 \App\Http\Middleware\EnsureUserIsActive::class,
@@ -389,7 +390,40 @@ class AdminPanelProvider extends PanelProvider
             )
             ->renderHook(
                 PanelsRenderHook::AUTH_LOGIN_FORM_BEFORE,
-                static fn () => '<div class="lk-auth-theme-floating">'.view('filament.components.theme-toggle')->render().'</div>',
+                static function (): string {
+                    $toggle = '<div class="lk-auth-theme-floating">'.view('filament.components.theme-toggle')->render().'</div>';
+
+                    if (! \App\Services\GovernanceService::isMaintenanceActive()) {
+                        return $toggle;
+                    }
+
+                    return $toggle
+                        .'<div style="margin-bottom:1rem;padding:0.75rem 1rem;border-radius:10px;border:1px solid #f59e0b;background:#fef3c7;color:#92400e;font-size:0.84rem;font-weight:700;line-height:1.45;">'
+                        .'Mode Perawatan sedang aktif. Login sementara dibuka khusus untuk Super Admin, KKK, dan Toolman.'
+                        .'</div>';
+                },
+            )
+            ->renderHook(
+                PanelsRenderHook::CONTENT_START,
+                static function (): string {
+                    if (! \App\Services\GovernanceService::isMaintenanceActive()) {
+                        return '';
+                    }
+
+                    $user = auth()->user();
+                    if (! \App\Services\GovernanceService::canBypassMaintenance($user)) {
+                        return '';
+                    }
+
+                    $manageLink = ($user && ($user->isSuperadmin() || $user->isKkk()))
+                        ? ' <a href="'.e(url('/admin/setting')).'" style="margin-left:0.5rem;text-decoration:underline;font-weight:800;color:#78350f;">Kelola di Setting &rarr;</a>'
+                        : '';
+
+                    return '<div style="margin-bottom:1rem;padding:0.75rem 1rem;border-radius:10px;border:1px solid #f59e0b;background:#fef3c7;color:#92400e;font-size:0.86rem;font-weight:700;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.5rem;">'
+                        .'<span>MODE PERAWATAN AKTIF &mdash; Umum &amp; Peminjam melihat halaman perawatan (503). Akses dibuka untuk Super Admin, KKK, &amp; Toolman.</span>'
+                        .$manageLink
+                        .'</div>';
+                },
             )
             ->renderHook(
                 PanelsRenderHook::BODY_END,

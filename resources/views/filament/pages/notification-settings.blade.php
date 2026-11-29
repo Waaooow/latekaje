@@ -71,16 +71,19 @@
             <x-slot name="heading">{{ __("settings.app_heading") }}</x-slot>
             <x-slot name="description">Status: {{ $maintenance ? __('settings.status_maintenance') : __('settings.status_live') }}.</x-slot>
 
+            <div class="lk-field" style="margin-bottom: 0.85rem; max-width: 38rem;">
+                <label>{{ __('settings.maintenance_message_label') }}</label>
+                <input
+                    wire:model="maintenanceMessage"
+                    placeholder="{{ __('settings.maintenance_message_placeholder') }}"
+                    class="lk-input"
+                />
+                <span class="lk-note">{{ __('settings.maintenance_smart_hint') }}</span>
+            </div>
+
             <x-filament::button wire:click="$dispatch('confirm-maintenance-toggle')" :color="$maintenance ? 'success' : 'danger'" icon="heroicon-o-wrench">
                 {{ $maintenance ? __('settings.maintenance_disable') : __('settings.maintenance_enable') }}
             </x-filament::button>
-
-            @if($maintenanceBypassUrl)
-            <div class="lk-btnrow" style="margin-top: 0.75rem;">
-                <span class="lk-note">{{ __('settings.maintenance_bypass_label') }}</span>
-                <code class="lk-code-box lk-mono" style="user-select: all;">{{ $maintenanceBypassUrl }}</code>
-            </div>
-            @endif
 
             <!-- Confirmation Modal for Maintenance Toggle -->
             <div x-show="confirmMaintenance" x-transition x-cloak class="fixed inset-0 z-50 overflow-y-auto">

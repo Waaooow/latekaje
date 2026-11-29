@@ -527,4 +527,126 @@ class SecurityHardeningTest extends TestCase
             $location->delete();
         }
     }
+
+    public function test_smart_maintenance_allows_superadmin_kkk_toolman_and_blocks_others(): void
+    {
+        $superadmin = User::where('role', 'superadmin')->firstOrFail();
+
+        $kkk = User::updateOrCreate(
+            ['email' => 'maint-kkk@latekaje.test'],
+            ['name' => 'Maint KKK', 'password' => 'secret1234', 'role' => 'admin', 'is_active' => true, 'must_change_password' => false],
+        );
+        $toolman = User::updateOrCreate(
+            ['email' => 'maint-toolman@latekaje.test'],
+            ['name' => 'Maint Toolman', 'password' => 'secret1234', 'role' => 'staff', 'is_active' => true, 'must_change_password' => false],
+        );
+        $assistant = User::updateOrCreate(
+            ['email' => 'maint-assistant@latekaje.test'],
+            ['name' => 'Maint Prakerin', 'password' => 'secret1234', 'role' => 'assistant', 'is_active' => true, 'must_change_password' => false],
+        );
+        $borrower = User::updateOrCreate(
+            ['email' => 'maint-borrower@latekaje.test'],
+            ['name' => 'Maint Siswa', 'password' => 'secret1234', 'role' => 'users', 'is_active' => true, 'must_change_password' => false],
+        );
+
+        try {
+            \App\Services\GovernanceService::setMaintenanceMode(true, 'Uji pemeliharaan server hingga 15.00 WIB', $superadmin);
+
+            // 1. Tamu pada "/" melihat halaman 503 custom + pesan khusus + tombol Masuk Pengelola, sedangkan "/admin/login" & "/up" tetap 200
+            $this->flushSession();
+            $this->get('/')
+                ->assertStatus(503)
+                ->assertSee('Sistem Sedang Dalam Perawatan')
+                ->assertSee('Uji pemeliharaan server hingga 15.00 WIB')
+                ->assertSee('Masuk Pengelola');
+
+            $this->get('/admin/login')
+                ->assertOk()
+                ->assertSee('Mode Perawatan sedang aktif');
+
+            $this->get('/up')->assertOk();
+
+            // 2. Super Admin, KKK, & Toolman tetap bebas mengakses panel & melihat banner pengingat
+            $this->actingAs($superadmin)
+                ->get('/admin/setting')
+                ->assertOk()
+                ->assertSee('MODE PERAWATAN AKTIF')
+                ->assertSee('Kelola di Setting');
+
+            $this->flushSession();
+            $this->actingAs($kkk)
+                ->get('/admin')
+                ->assertOk()
+                ->assertSee('MODE PERAWATAN AKTIF');
+
+            $this->flushSession();
+            $this->actingAs($toolman)
+                ->get('/admin')
+                ->assertOk()
+                ->assertSee('MODE PERAWATAN AKTIF');
+
+            // 3. Admin Prakerin & Peminjam yang sudah terlanjur login langsung diblokir 503
+            $this->flushSession();
+            $this->actingAs($assistant)
+                ->get('/admin')
+                ->assertStatus(503)
+                ->assertSee('Sistem Sedang Dalam Perawatan')
+                ->assertSee('Keluar');
+
+            $this->flushSession();
+            $this->actingAs($borrower)
+                ->get('/admin/loans')
+                ->assertStatus(503)
+                ->assertSee('Sistem Sedang Dalam Perawatan');
+
+            // 4. Uji Login Livewire saat Mode Perawatan: Peminjam & Prakerin ditolak; Toolman & KKK diterima!
+            $this->flushSession();
+            Auth::logout();
+            \Livewire\Livewire::test(\App\Filament\Auth\Login::class)
+                ->fillForm(['email' => $borrower->email, 'password' => 'secret1234'])
+                ->call('authenticate')
+                ->assertHasFormErrors(['email']);
+            $this->assertGuest();
+
+            \Livewire\Livewire::test(\App\Filament\Auth\Login::class)
+                ->fillForm(['email' => $assistant->email, 'password' => 'secret1234'])
+                ->call('authenticate')
+                ->assertHasFormErrors(['email']);
+            $this->assertGuest();
+
+            \Livewire\Livewire::test(\App\Filament\Auth\Login::class)
+                ->fillForm(['email' => $toolman->email, 'password' => 'secret1234'])
+                ->call('authenticate')
+                ->assertHasNoFormErrors();
+            $this->assertAuthenticatedAs($toolman);
+
+            Auth::logout();
+            $this->flushSession();
+            \Livewire\Livewire::test(\App\Filament\Auth\Login::class)
+                ->fillForm(['email' => $kkk->email, 'password' => 'secret1234'])
+                ->call('authenticate')
+                ->assertHasNoFormErrors();
+            $this->assertAuthenticatedAs($kkk);
+
+            // 5. Setelah Mode Perawatan dimatikan, tamu, Prakerin, & Peminjam kembali normal
+            \App\Services\GovernanceService::setMaintenanceMode(false, '', $superadmin);
+
+            Auth::logout();
+            $this->flushSession();
+            $this->get('/')->assertRedirect('/admin');
+            $this->actingAs($assistant)->get('/admin')->assertOk();
+            $this->flushSession();
+            $this->actingAs($borrower)->get('/admin')->assertOk();
+        } finally {
+            \App\Services\GovernanceService::setMaintenanceMode(false, '', $superadmin);
+            ActivityLog::whereIn('action', ['system.maintenance_on', 'system.maintenance_off'])
+                ->where('user_id', $superadmin->id)
+                ->delete();
+            Auth::logout();
+            $kkk->delete();
+            $toolman->delete();
+            $assistant->delete();
+            $borrower->delete();
+        }
+    }
 }

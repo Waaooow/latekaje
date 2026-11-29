@@ -5,12 +5,15 @@ namespace App\Services;
 use App\Models\Setting;
 use App\Models\User;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
 
 class GovernanceService
 {
     public const KEY_DELEGATION_ENABLED = 'delegation_toolman_enabled';
     public const KEY_DELEGATION_UNTIL = 'delegation_toolman_until';
     public const KEY_PROCUREMENT_STRICT = 'procurement_strict_mode';
+    public const KEY_MAINTENANCE_ENABLED = 'app_maintenance_enabled';
+    public const KEY_MAINTENANCE_MESSAGE = 'app_maintenance_message';
 
     public static function isToolmanDelegationActive(): bool
     {
@@ -102,6 +105,68 @@ class GovernanceService
                 : 'Mematikan Mode Ketat Barang Baru (mode input barang lama / opsional)',
             null,
             ['strict_mode' => $enabled],
+            $actor,
+        );
+    }
+
+    public static function isMaintenanceActive(): bool
+    {
+        try {
+            return Setting::boolean(self::KEY_MAINTENANCE_ENABLED, false);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    public static function maintenanceMessage(): string
+    {
+        try {
+            $custom = trim((string) Setting::get(self::KEY_MAINTENANCE_MESSAGE, ''));
+        } catch (\Throwable) {
+            $custom = '';
+        }
+
+        return $custom !== ''
+            ? $custom
+            : 'Sistem LATEKAJE TJKT sedang dalam pemeliharaan berkala. Silakan kembali beberapa saat lagi.';
+    }
+
+    /**
+     * Super Admin, KKK (admin), dan Toolman (staff) tetap dapat login & bekerja saat mode perawatan aktif.
+     */
+    public static function canBypassMaintenance(?User $user): bool
+    {
+        if (! $user || ! $user->is_active) {
+            return false;
+        }
+
+        return $user->isSuperadmin() || $user->isKkk() || $user->isToolman();
+    }
+
+    public static function setMaintenanceMode(bool $enabled, ?string $message = null, ?User $actor = null): void
+    {
+        Setting::set(self::KEY_MAINTENANCE_ENABLED, $enabled ? '1' : '0');
+
+        if ($message !== null) {
+            Setting::set(self::KEY_MAINTENANCE_MESSAGE, trim($message));
+        }
+
+        // Bersihkan juga file maintenance bawaan Laravel bila sebelumnya pernah memakai `php artisan down`
+        if (! $enabled && app()->isDownForMaintenance()) {
+            try {
+                Artisan::call('up');
+            } catch (\Throwable) {
+                // Abaikan jika file down tidak bisa dihapus dari konteks ini
+            }
+        }
+
+        ActivityLogger::log(
+            $enabled ? 'system.maintenance_on' : 'system.maintenance_off',
+            $enabled
+                ? 'Menyalakan mode perawatan pintar (akses dibuka untuk Super Admin, KKK, & Toolman)'
+                : 'Mematikan mode perawatan aplikasi',
+            null,
+            ['enabled' => $enabled, 'message' => $message !== null ? trim($message) : null],
             $actor,
         );
     }

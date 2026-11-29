@@ -130,7 +130,7 @@ Halaman `/print-qr` (dilindungi Gate `print:AssetItem`) mendukung filter `Belum 
 
 ### Log Aktivitas & Setting
 - **Log Aktivitas Berbasis Role (`activity_logs`)**: *append-only* & *immutable* dengan *auto-redact* field sensitif (`password`, `secret`, `token`, `pass`, `pin`). Super Admin & KKK melihat semua log; Toolman & Admin Prakerin melihat log operasional lapangan; Peminjam hanya melihat riwayat pinjam miliknya sendiri.
-- **Setting (`NotificationSettings`)**: Bahasa (`ID`/`EN`), **Tata Kelola TJKT** (Toggle ON/OFF **Delegasi KKK → Toolman** dengan batas waktu otomatis + **Mode Ketat Barang Baru**), **Mode Perawatan** dengan `--secret` acak + link bypass anti-lockout, API Token Sanctum (khusus Super Admin), serta **GOWA WhatsApp & Webhook** terenkripsi *at-rest* (`enc::`) + anti-SSRF (`SafeUrl`).
+- **Setting (`NotificationSettings`)**: Bahasa (`ID`/`EN`), **Tata Kelola TJKT** (Toggle ON/OFF **Delegasi KKK → Toolman** dengan batas waktu otomatis + **Mode Ketat Barang Baru**), **Mode Perawatan Pintar** (tamu, Peminjam, & Admin Prakerin melihat halaman perawatan 503 resmi TJKT dengan pesan kustom, sedangkan **Super Admin, KKK, & Toolman** tetap bisa login normal di `/admin/login` dari perangkat mana saja lengkap dengan banner pengingat), API Token Sanctum (khusus Super Admin), serta **GOWA WhatsApp & Webhook** terenkripsi *at-rest* (`enc::`) + anti-SSRF (`SafeUrl`).
 
 ---
 

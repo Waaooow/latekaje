@@ -23,6 +23,14 @@ return Application::configure(basePath: dirname(__DIR__))
             }
         }
 
+        // Pastikan cookie bypass maintenance Laravel (bila memakai `php artisan down` lewat CLI) tidak dienkripsi
+        $middleware->encryptCookies(except: ['laravel_maintenance']);
+
+        // Mode Perawatan Pintar: tamu & non-pengelola melihat halaman 503 resmi; Super Admin/KKK/Toolman tetap masuk
+        $middleware->web(append: [
+            \App\Http\Middleware\EnforceSmartMaintenance::class,
+        ]);
+
         // Pastikan akun nonaktif langsung logout + invalidasi sesi sebelum Filament Authenticate memunculkan 403 buntu
         $middleware->prependToPriorityList(
             \Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests::class,

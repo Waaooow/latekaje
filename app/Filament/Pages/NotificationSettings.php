@@ -14,9 +14,6 @@ use BackedEnum;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Support\Icons\Heroicon;
-use Illuminate\Foundation\Http\MaintenanceModeBypassCookie;
-use Illuminate\Support\Facades\Artisan;
-use Illuminate\Support\Facades\Cookie;
 
 class NotificationSettings extends Page
 {
@@ -76,7 +73,7 @@ class NotificationSettings extends Page
 
     public ?string $newTokenPlain = null;
 
-    public ?string $maintenanceBypassUrl = null;
+    public string $maintenanceMessage = '';
 
     public int $delegationHours = 24;
 
@@ -141,6 +138,8 @@ class NotificationSettings extends Page
             'webhook_user' => Setting::get('webhook_user', ''),
             'webhook_pass' => Setting::get('webhook_pass', ''),
         ];
+
+        $this->maintenanceMessage = (string) Setting::get(GovernanceService::KEY_MAINTENANCE_MESSAGE, '');
     }
 
     public function save(): void
@@ -266,36 +265,20 @@ class NotificationSettings extends Page
     {
         abort_unless(self::canAccess(), 403);
 
-        if (app()->isDownForMaintenance()) {
-            Artisan::call('up');
-            $this->maintenanceBypassUrl = null;
+        $isCurrentlyActive = GovernanceService::isMaintenanceActive() || app()->isDownForMaintenance();
+        $enable = ! $isCurrentlyActive;
 
-            ActivityLogger::log('system.maintenance_off', 'Mematikan mode perawatan aplikasi');
+        GovernanceService::setMaintenanceMode(
+            enabled: $enable,
+            message: $this->maintenanceMessage,
+            actor: auth()->user(),
+        );
 
-            Notification::make()->title(__('settings.maintenance_off'))->success()->send();
-        } else {
-            $secret = bin2hex(random_bytes(16));
-
-            Artisan::call('down', [
-                '--render' => 'errors::503',
-                '--secret' => $secret,
-            ]);
-
-            if (class_exists(MaintenanceModeBypassCookie::class)) {
-                Cookie::queue(MaintenanceModeBypassCookie::create($secret));
-            }
-
-            $this->maintenanceBypassUrl = url('/'.$secret);
-
-            ActivityLogger::log('system.maintenance_on', 'Menyalakan mode perawatan aplikasi dengan bypass secret');
-
-            Notification::make()
-                ->title(__('settings.maintenance_on'))
-                ->body(__('settings.maintenance_bypass_notice', ['url' => $this->maintenanceBypassUrl]))
-                ->warning()
-                ->persistent()
-                ->send();
-        }
+        Notification::make()
+            ->title($enable ? __('settings.maintenance_on') : __('settings.maintenance_off'))
+            ->body($enable ? __('settings.maintenance_smart_hint') : null)
+            ->{$enable ? 'warning' : 'success'}()
+            ->send();
     }
 
     public function createApiToken(): void
@@ -351,7 +334,7 @@ class NotificationSettings extends Page
             'logs' => RecapLog::latest()->limit(10)->get(),
             'unreturnedCount' => \App\Models\Loan::where('status', 'aktif')->count(),
             'scheduleTime' => Setting::get('recap_time', '16:00'),
-            'maintenance' => app()->isDownForMaintenance(),
+            'maintenance' => GovernanceService::isMaintenanceActive() || app()->isDownForMaintenance(),
             'tokens' => auth()->user()?->isSuperadmin() ? auth()->user()->tokens()->latest()->get() : collect(),
             'delegationActive' => GovernanceService::isToolmanDelegationActive(),
             'delegationUntil' => GovernanceService::toolmanDelegationUntil(),

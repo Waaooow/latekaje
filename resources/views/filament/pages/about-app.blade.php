@@ -123,6 +123,14 @@
                     <span class="lk-about-meta-label">Ruang Layanan Terkelola</span>
                     <strong>Gudang TJKT, Kantor TJKT, Lab TJKT, Lab KKPI, Lab FO, &amp; Server Room</strong>
                 </div>
+                <div class="lk-about-meta-item">
+                    <span class="lk-about-meta-label">Pengembang v4</span>
+                    <strong>Lutfi Nurohman - LTFN Project</strong>
+                </div>
+                <div class="lk-about-meta-item">
+                    <span class="lk-about-meta-label">Perintis Fondasi (v1–v3)</span>
+                    <strong>Alfin (Toolman TJKT)</strong>
+                </div>
 
                 @if ($this->showTechnicalInfo)
                     @foreach ($this->technicalSpecs as $label => $value)

@@ -227,6 +227,10 @@ class UnifiedAccountManagementTest extends TestCase
                 ->assertSee('Fitur & Menu Sesuai Hak Akses Anda', false)
                 ->assertSee('Rotasi Admin Prakerin')
                 ->assertSee('PHP Runtime')
+                ->assertSee('Lutfi Nurohman - LTFN Project')
+                ->assertSee('Alfin (Toolman TJKT)')
+                ->assertSee('TJKT SMK Walisongo Pecangaan')
+                ->assertDontSee('Crafted by Alfin')
                 ->assertDontSee('ACL kustom');
 
             $this->flushSession();

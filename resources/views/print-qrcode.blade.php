@@ -298,9 +298,9 @@
         }
         .label-mini_12 .qr-svg { width: 9.8mm; height: 9.8mm; flex-shrink: 0; }
         .label-mini_12 .txt { min-width: 0; flex: 1; line-height: 1.1; }
-        .label-mini_12 .hdr { font-size: 4.6pt; font-weight: 800; letter-spacing: 0.2pt; border-bottom: 0.2mm solid #000; padding-bottom: 0.3mm; }
-        .label-mini_12 .code { font-family: Consolas, 'Courier New', monospace; font-size: 6.4pt; font-weight: 800; margin-top: 0.5mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .label-mini_12 .name { font-size: 5pt; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 0.2mm; }
+        .label-mini_12 .hdr { font-family: 'Segoe UI Black', 'Segoe UI', Arial, sans-serif; font-size: 4.6pt; font-weight: 900; letter-spacing: 0.2pt; border-bottom: 0.2mm solid #000; padding-bottom: 0.3mm; }
+        .label-mini_12 .code { font-family: Consolas, 'Courier New', monospace; font-size: 6.4pt; font-weight: 400; margin-top: 0.5mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .label-mini_12 .name { font-family: 'Segoe UI', Arial, sans-serif; font-size: 5pt; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 0.2mm; }
 
         /* 3. CF / CABLE FLAG 12mm (72x12mm — Pita 12mm Kuning) */
         .label-flag_12 {
@@ -335,9 +335,9 @@
         }
         .label-flag_12 .qr-svg { width: 9.4mm; height: 9.4mm; flex-shrink: 0; }
         .label-flag_12 .txt { min-width: 0; flex: 1; line-height: 1.1; }
-        .label-flag_12 .hdr { font-size: 4.2pt; font-weight: 800; }
-        .label-flag_12 .code { font-family: Consolas, 'Courier New', monospace; font-size: 5.4pt; font-weight: 800; margin-top: 0.3mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .label-flag_12 .name { font-size: 4.4pt; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .label-flag_12 .hdr { font-family: 'Segoe UI Black', 'Segoe UI', Arial, sans-serif; font-size: 4.2pt; font-weight: 900; }
+        .label-flag_12 .code { font-family: Consolas, 'Courier New', monospace; font-size: 5.4pt; font-weight: 400; margin-top: 0.3mm; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .label-flag_12 .name { font-family: 'Segoe UI', Arial, sans-serif; font-size: 4.4pt; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
         /* 4. M / SEDANG 24mm (55x24mm — Pita 24mm Putih / Kuning) */
         .label-medium_24 {
@@ -355,9 +355,10 @@
         .label-medium_24 .qr-svg { width: 19.5mm; height: 19.5mm; flex-shrink: 0; }
         .label-medium_24 .txt { min-width: 0; flex: 1; display: flex; flex-direction: column; justify-content: center; }
         .label-medium_24 .hdr {
-            font-size: 6.5pt;
+            font-family: 'Segoe UI Black', 'Segoe UI', Arial, sans-serif;
+            font-size: 6.2pt;
             font-weight: 900;
-            letter-spacing: 0.4pt;
+            letter-spacing: 0.3pt;
             border-bottom: 0.35mm solid #000000;
             padding-bottom: 0.6mm;
             margin-bottom: 1mm;
@@ -365,14 +366,15 @@
         .label-medium_24 .code {
             font-family: Consolas, 'Courier New', monospace;
             font-size: 8.5pt;
-            font-weight: 900;
+            font-weight: 400;
             line-height: 1.1;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
         }
         .label-medium_24 .name {
-            font-size: 6.8pt;
+            font-family: 'Segoe UI', Arial, sans-serif;
+            font-size: 6.6pt;
             font-weight: 700;
             line-height: 1.15;
             margin-top: 0.8mm;
@@ -382,8 +384,9 @@
             overflow: hidden;
         }
         .label-medium_24 .meta {
-            font-size: 5.5pt;
-            font-weight: 600;
+            font-family: 'Segoe UI', Arial, sans-serif;
+            font-size: 5.4pt;
+            font-weight: 400;
             margin-top: 0.6mm;
             white-space: nowrap;
             overflow: hidden;

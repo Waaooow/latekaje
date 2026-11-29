@@ -221,7 +221,7 @@ class Phase25PrintAndCatalogTest extends TestCase
             foreach ([
                 'micro_12x12' => ['format' => '259', 'width' => '33.6pt', 'expectedText' => 'IOT-8801'],
                 'mini_12' => ['format' => '259', 'width' => '33.6pt', 'expectedText' => 'TJKT-IOT-8801'],
-                'flag_12' => ['format' => '259', 'width' => '33.6pt', 'expectedText' => 'LIPAT DI KABEL'],
+                'flag_12' => ['format' => '259', 'width' => '33.6pt', 'expectedText' => 'LIPAT KABEL'],
                 'medium_24' => ['format' => '261', 'width' => '68pt', 'expectedText' => 'INVENTARIS TJKT'],
                 'detail_a4' => ['format' => '261', 'width' => '68pt', 'expectedText' => 'INVENTARIS TJKT'],
             ] as $presetKey => $expect) {
@@ -329,10 +329,10 @@ class Phase25PrintAndCatalogTest extends TestCase
             try {
                 foreach ([
                     'micro_12x12' => ['resolved' => 'micro_12x12', 'format' => '259', 'width' => '33.6pt', 'height' => '70.8pt', 'marginY' => 2.8, 'paperW' => 33.6, 'paperH' => 70.8, 'field' => 'F2', 'display1' => 'IOT-8802'],
-                    'mini_12' => ['resolved' => 'mini_12', 'format' => '259', 'width' => '33.6pt', 'height' => '124.6pt', 'marginY' => 2.8, 'paperW' => 33.6, 'paperH' => 124.6, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
-                    'flag_12' => ['resolved' => 'flag_12', 'format' => '259', 'width' => '33.6pt', 'height' => '215.3pt', 'marginY' => 2.8, 'paperW' => 33.6, 'paperH' => 215.3, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
-                    'medium_24' => ['resolved' => 'medium_24', 'format' => '261', 'width' => '68pt', 'height' => '167.1pt', 'marginY' => 8.4, 'paperW' => 68.0, 'paperH' => 167.1, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
-                    'detail_a4' => ['resolved' => 'medium_24', 'format' => '261', 'width' => '68pt', 'height' => '167.1pt', 'marginY' => 8.4, 'paperW' => 68.0, 'paperH' => 167.1, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
+                    'mini_12' => ['resolved' => 'mini_12', 'format' => '259', 'width' => '33.6pt', 'height' => '113.4pt', 'marginY' => 2.8, 'paperW' => 33.6, 'paperH' => 113.4, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
+                    'flag_12' => ['resolved' => 'flag_12', 'format' => '259', 'width' => '33.6pt', 'height' => '204.1pt', 'marginY' => 2.8, 'paperW' => 33.6, 'paperH' => 204.1, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
+                    'medium_24' => ['resolved' => 'medium_24', 'format' => '261', 'width' => '68pt', 'height' => '155.9pt', 'marginY' => 8.4, 'paperW' => 68.0, 'paperH' => 155.9, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
+                    'detail_a4' => ['resolved' => 'medium_24', 'format' => '261', 'width' => '68pt', 'height' => '155.9pt', 'marginY' => 8.4, 'paperW' => 68.0, 'paperH' => 155.9, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
                 ] as $presetKey => $expect) {
                     $lbxsRes = $this->get('/print-qr/export-ptouch-lbxs?ids='.$unit->id.','.$unit2->id.'&preset='.$presetKey.'&show_location=0');
                     $lbxsRes->assertOk();
@@ -455,9 +455,36 @@ class Phase25PrintAndCatalogTest extends TestCase
                             $this->assertSame(mb_strlen($dataText, 'UTF-8'), $charLen, "charLen mismatch pada .lbxs {$presetKey}: {$dataText}");
                         }
 
-                        // Desain medium_24 selaras preview web: header polos tanpa kotak blok hitam OUTLINE, NAMA_ALAT rata atas 2 baris
+                        // Validasi keselarasan desain tiap preset dengan preview web (tanpa ganda, font/weight/garis/QR presisi)
+                        $xpath->registerNamespace('barcode', \App\Services\PtouchLbxService::NS_BARCODE);
+                        if ($expect['resolved'] === 'micro_12x12') {
+                            $this->assertSame(1, $xpath->query('//barcode:barcode')->length, 'micro_12x12 .lbxs wajib hanya 1 QR (tidak ganda)');
+                            $this->assertSame(1, $xpath->query('//text:text')->length, 'micro_12x12 .lbxs wajib hanya 1 teks kode (tidak ganda)');
+                            $this->assertStringContainsString('weight="700"', $labelXml);
+                        }
+
+                        if ($expect['resolved'] === 'mini_12') {
+                            $this->assertStringContainsString('cellSize="1pt"', $labelXml);
+                            $this->assertStringContainsString('name="Segoe UI Black"', $labelXml);
+                            $this->assertStringContainsString('weight="900"', $labelXml);
+                            $this->assertStringContainsString('weight="400"', $labelXml);
+                            $this->assertStringContainsString('weight="700"', $labelXml);
+                        }
+
+                        if ($expect['resolved'] === 'flag_12') {
+                            $this->assertStringContainsString('LIPAT KABEL', $labelXml);
+                            $this->assertStringNotContainsString('LIPAT DI KABEL', $labelXml);
+                            $this->assertStringContainsString('horizontalAlignment="RIGHT"', $labelXml);
+                            $this->assertStringContainsString('cellSize="1pt"', $labelXml);
+                        }
+
                         if ($expect['resolved'] === 'medium_24') {
                             $this->assertStringNotContainsString('effect="OUTLINE"', $labelXml);
+                            $this->assertStringContainsString('cellSize="1.9pt"', $labelXml);
+                            $this->assertStringContainsString('name="Segoe UI Black"', $labelXml);
+                            $this->assertStringContainsString('weight="900"', $labelXml);
+                            $this->assertStringContainsString('weight="400"', $labelXml);
+                            $this->assertStringContainsString('weight="700"', $labelXml);
                             $this->assertStringContainsString('verticalAlignment="TOP"', $labelXml);
                             $this->assertStringNotContainsString('Katalog:', $labelXml);
                             $this->assertStringNotContainsString('Katalog:', $csvData);
@@ -505,7 +532,8 @@ class Phase25PrintAndCatalogTest extends TestCase
                     $this->assertStringNotContainsString('dbMergeFieldStyleName="F5"', $xmlClean);
                     $this->assertStringNotContainsString('Katalog:', $xmlClean);
                     $this->assertStringNotContainsString('Box Sensor 3', $xmlClean);
-                    $this->assertStringContainsString('height="20.6pt"', $xmlClean);
+                    $this->assertStringContainsString('height="18.8pt"', $xmlClean);
+                    $this->assertStringContainsString('cellSize="1.9pt"', $xmlClean);
                     $this->assertStringContainsString('verticalAlignment="TOP"', $xmlClean);
                     $this->assertStringEndsWith(',""'."\r\n", $csvClean);
                 } finally {
@@ -542,11 +570,11 @@ class Phase25PrintAndCatalogTest extends TestCase
 
                 // 6g. Paket ZIP (.lbx 1 stiker + data .xlsx + CARA-CETAK.txt) — Opsi A
                 foreach ([
-                    'micro_12x12' => ['preset' => 'micro_12x12', 'height' => '45.2pt'],
-                    'mini_12' => ['preset' => 'mini_12', 'height' => '124.6pt'],
-                    'flag_12' => ['preset' => 'flag_12', 'height' => '215.3pt'],
-                    'medium_24' => ['preset' => 'medium_24', 'height' => '167.1pt'],
-                    'detail_a4' => ['preset' => 'medium_24', 'height' => '167.1pt'],
+                    'micro_12x12' => ['preset' => 'micro_12x12', 'height' => '39.2pt'],
+                    'mini_12' => ['preset' => 'mini_12', 'height' => '113.4pt'],
+                    'flag_12' => ['preset' => 'flag_12', 'height' => '204.1pt'],
+                    'medium_24' => ['preset' => 'medium_24', 'height' => '155.9pt'],
+                    'detail_a4' => ['preset' => 'medium_24', 'height' => '155.9pt'],
                 ] as $presetParam => $expect) {
                     $zipRes = $this->get('/print-qr/export-ptouch-zip?ids='.$unit->id.','.$unit2->id.'&preset='.$presetParam.'&show_location=0');
                     $zipRes->assertOk();

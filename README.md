@@ -109,13 +109,13 @@ Halaman `/print-qr` (dilindungi Gate `print:AssetItem`) mendukung filter `Belum 
 
 | Preset | Ukuran | Media Target | Kegunaan Utama |
 |---|---|---|---|
-| **XXS · Micro** (`micro_12x12`) | `12 × 12 mm` | Pita TZe 12mm Putih *(2× berdampingan `25mm` auto-cut di `.lbxs`)* | Sensor mini (DHT11/22, modul kecil) |
+| **XXS · Micro** (`micro_12x12`) | `12 × 12 mm` | Pita TZe 12mm Putih *(1 stiker kotak tunggal di tengah pita min-cut `25mm`, tidak ganda)* | Sensor mini (DHT11/22, modul kecil) |
 | **XS · Mini** (`mini_12`) | `40 × 12 mm` | Pita TZe 12mm Putih | ESP8266/ESP32, relay, breadboard, adaptor kecil |
-| **CF · Cable Flag** (`flag_12`) | `72 × 12 mm` | Pita TZe 12mm Kuning | Bendera lipat dua sisi untuk adaptor, kabel console, patchcord FO |
+| **CF · Cable Flag** (`flag_12`) | `72 × 12 mm` | Pita TZe 12mm Kuning | Bendera lipat dua sisi (sayap kanan cermin + garis lipat putus-putus) untuk kabel |
 | **M · Sedang** (`medium_24`) | `55 × 24 mm` | Pita TZe 24mm Putih / Kuning *(Alat Kritis / Kit)* | MikroTik, Switch, AP, Splicer, OTDR, Tools, Box Kit |
 | **L/XL · Detail** (`detail_a4`) | Kartu Detail | Kertas Stiker / HVS A4, F4/Folio, A3 *(+ Offset Slot Kosong)* | PC, Monitor, Rack, proyektor, atau cetak hemat lembar |
 
-- **Export Native Brother P-touch Editor 6 (`.lbxs`)**: 1 klik langsung menghasilkan file Label Set resmi (ZIP datar UTF-8 tanpa BOM berisi `config.json`, `Database.csv` kolom posisional `F1..F5`, & template `.lbx` terhubung otomatis ke database) untuk printer **Brother PT-P750W** siap **Auto-Cut**. Desain `55×24mm` & `40×12mm` selaras penuh dengan preview web (header hitam tebal rata kiri + garis tipis bawah, kotak nama 2 baris lega anti-terpotong, serta baris ke-4 opsional hanya saat lokasi aktif atau unit memiliki `S/N` pabrik).
+- **Export Native Brother P-touch Editor 6 (`.lbxs`)**: 1 klik langsung menghasilkan file Label Set resmi (ZIP datar UTF-8 tanpa BOM berisi `config.json`, `Database.csv` kolom posisional `F1..F5`, & template `.lbx` terhubung otomatis ke database) untuk printer **Brother PT-P750W** siap **Auto-Cut**. Seluruh 4 preset thermal diselaraskan penuh dengan preview web (panjang pita tepat `40mm`/`72mm`/`55mm`, QR proporsional besar, bobot huruf identik, & `Micro 12×12mm` tunggal anti-ganda).
 - **Excel Cadangan (`.xlsx`)**: tersedia sebagai cadangan *Database Connect* manual dengan proteksi anti *CSV/Excel Formula Injection*.
 
 ### Kit Custom 1× Scan, Peminjaman, Pengembalian Parsial & Tiket Servis

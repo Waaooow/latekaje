@@ -9,12 +9,15 @@ use RuntimeException;
 use ZipArchive;
 
 /**
- * Generator file native Brother P-touch Editor 6 (.lbx & prototipe .lbxs) untuk pita TZe 12mm & 24mm (PT-P750W).
+ * Generator file native Brother P-touch Editor 6 (.lbx & .lbxs) untuk pita TZe 12mm & 24mm (PT-P750W).
  *
- * Struktur arsip ZIP (.lbx / .lbxs) mengikuti schema resmi Brother P-touch Editor 6.x Windows:
- * - label.xml    (version="1.10", generator="P-touch Editor 6.7.1.0 Windows")
- * - prop.xml     (metadata properti dokumen)
- * - database.csv (khusus .lbxs — 1 template label tunggal + data batch CSV UTF-8 tertanam)
+ * Mengacu penuh pada skill workspace `.agents/skills/brother-ptouch-lbx-generator/SKILL.md`:
+ * - Seluruh entri XML/JSON/CSV memakai UTF-8 WITHOUT BOM.
+ * - Arsip `.lbxs` menggunakan struktur 3 entri di root:
+ *   1. `config.json`            -> {"Version":"1.0","CurrentLbx":"<name>.lbx","CurrentCsv":"Database.csv"}
+ *   2. `Database.csv`           -> headerless quoted UTF-8 CRLF (kolom posisional F1..F5)
+ *   3. `ptouch-tjkt-<preset>.lbx` -> arsip .lbx dengan <database:database>, <database:dbMergeFieldStyles>,
+ *                                   <database:dbTables>, objectID 5-hex unik, dan panjang >= 70.8pt (25mm).
  */
 class PtouchLbxService
 {
@@ -43,20 +46,14 @@ class PtouchLbxService
     public const NS_DCTERMS = 'http://purl.org/dc/terms/';
 
     /**
-     * Daftar kolom CSV tertanam untuk .lbxs (indeks 1-based dipakai pada linkID & templateMergeID).
+     * Kolom database posisional pada Brother P-touch Editor 6 (F1..F5).
+     *
+     * F1 = QR_CODE (payload penuh), F2 = DISPLAY_CODE (pendek utk micro / penuh utk lain),
+     * F3 = HEADER, F4 = NAMA_ALAT, F5 = META_INFO.
      *
      * @var list<string>
      */
-    private const CSV_COLUMNS = [
-        'QR_CODE',
-        'SHORT_CODE',
-        'HEADER',
-        'NAMA_ALAT',
-        'META_INFO',
-        'KODE_ASET',
-        'SN_PABRIK',
-        'LOKASI',
-    ];
+    private const LBXS_FIELDS = ['F1', 'F2', 'F3', 'F4', 'F5'];
 
     /**
      * Batas aman panjang 1 strip pita TZe (Brother PT-P750W maks 1000mm = 2834.4pt).
@@ -191,7 +188,7 @@ class PtouchLbxService
     }
 
     /**
-     * Menghasilkan 1 file biner .lbx (ZIP berisi label.xml + prop.xml).
+     * Menghasilkan 1 file biner .lbx (ZIP berisi label.xml + prop.xml tanpa BOM).
      *
      * @param  Collection<int, array<string, mixed>>  $labels
      */
@@ -201,31 +198,10 @@ class PtouchLbxService
         $labelXml = $this->buildLabelXml($labels, $thermalPreset, $showLocation);
         $propXml = $this->buildPropXml();
 
-        $tmpFile = tempnam(sys_get_temp_dir(), 'ptouch_lbx_');
-        if ($tmpFile === false) {
-            throw new RuntimeException('Gagal membuat file sementara .lbx.');
-        }
-
-        $zip = new ZipArchive;
-        if ($zip->open($tmpFile, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-            @unlink($tmpFile);
-            throw new RuntimeException('Gagal membuat arsip .lbx.');
-        }
-
-        try {
-            $zip->addFromString('label.xml', $labelXml);
-            $zip->addFromString('prop.xml', $propXml);
-            $zip->close();
-
-            $binary = file_get_contents($tmpFile);
-            if ($binary === false) {
-                throw new RuntimeException('Gagal membaca file .lbx hasil generate.');
-            }
-
-            return $binary;
-        } finally {
-            @unlink($tmpFile);
-        }
+        return $this->packZipEntries([
+            'label.xml' => $labelXml,
+            'prop.xml' => $propXml,
+        ], 'ptouch_lbx_');
     }
 
     /**
@@ -238,16 +214,7 @@ class PtouchLbxService
     {
         $thermalPreset = $this->resolveThermalPreset($preset);
         $geom = self::PRESET_GEOMETRY[$thermalPreset];
-        $sampleLabel = $labels->values()->first() ?? [
-            'code' => 'TJKT-NET-0001',
-            'name' => 'Perangkat TJKT',
-            'asset_code' => 'TJKT-NET-001',
-            'category_code' => 'NET',
-            'factory_sn' => '',
-            'meta' => '',
-            'year' => now()->format('Y'),
-            'is_critical' => false,
-        ];
+        $sampleLabel = $this->firstOrFallbackLabel($labels);
 
         $templateLbx = $this->buildLbxBinary(collect([$sampleLabel]), $thermalPreset, $showLocation);
 
@@ -270,102 +237,73 @@ class PtouchLbxService
             ."4. Hubungkan / Merge {$mappingHint}.\r\n"
             ."5. Klik Print -> pilih Semua Data (All Records) dengan Auto-Cut / Half-Cut aktif di PT-P750W.\r\n";
 
-        $tmpZip = tempnam(sys_get_temp_dir(), 'ptouch_bundle_zip_');
-        if ($tmpZip === false) {
-            throw new RuntimeException('Gagal membuat file sementara paket ZIP P-touch.');
-        }
+        $binary = $this->packZipEntries([
+            "template-{$thermalPreset}.lbx" => $templateLbx,
+            "data-{$thermalPreset}.xlsx" => $xlsxBinary,
+            'CARA-CETAK.txt' => $readme,
+        ], 'ptouch_bundle_zip_');
 
-        $zip = new ZipArchive;
-        if ($zip->open($tmpZip, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-            @unlink($tmpZip);
-            throw new RuntimeException('Gagal membuka ZipArchive untuk paket P-touch.');
-        }
-
-        try {
-            $zip->addFromString("template-{$thermalPreset}.lbx", $templateLbx);
-            $zip->addFromString("data-{$thermalPreset}.xlsx", $xlsxBinary);
-            $zip->addFromString('CARA-CETAK.txt', $readme);
-            $zip->close();
-
-            $binary = file_get_contents($tmpZip);
-            if ($binary === false) {
-                throw new RuntimeException('Gagal membaca arsip ZIP paket P-touch.');
-            }
-
-            return [
-                'binary' => $binary,
-                'extension' => 'zip',
-                'mime' => 'application/zip',
-                'preset' => $thermalPreset,
-            ];
-        } finally {
-            @unlink($tmpZip);
-        }
+        return [
+            'binary' => $binary,
+            'extension' => 'zip',
+            'mime' => 'application/zip',
+            'preset' => $thermalPreset,
+        ];
     }
 
     /**
-     * Prototipe generator Brother P-touch Editor 6 (.lbxs — 1 Template + Database CSV tertanam).
+     * Generator native Brother P-touch Editor 6 (.lbxs — Label Set dengan Database tertanam).
      *
-     * Berisi 1 desain label tunggal (ukuran persis 1 stiker agar Auto-Cut berjalan per label)
-     * plus arsip database.csv (UTF-8 BOM, CRLF) dan binding field database di dalam label.xml.
+     * Menghasilkan arsip ZIP tepat 3 entri di root (tanpa folder pembungkus, UTF-8 tanpa BOM):
+     * - config.json
+     * - Database.csv (tanpa header, kolom posisional F1..F5, double-quoted, CRLF)
+     * - <inner>.lbx (label.xml dengan <database:database> & binding F1..F5 + prop.xml)
      *
      * @param  Collection<int, array<string, mixed>>  $labels
-     * @return array{binary: string, extension: string, mime: string, preset: string}
+     * @return array{binary: string, extension: string, mime: string, preset: string, inner_lbx: string}
      */
     public function buildLbxsPackage(Collection $labels, string $preset, bool $showLocation = false): array
     {
         $thermalPreset = $this->resolveThermalPreset($preset);
         $orderedLabels = $labels->values();
-        $sampleLabel = $orderedLabels->first() ?? [
-            'code' => 'TJKT-NET-0001',
-            'name' => 'Perangkat TJKT',
-            'asset_code' => 'TJKT-NET-001',
-            'category_code' => 'NET',
-            'factory_sn' => '',
-            'meta' => '',
-            'year' => now()->format('Y'),
-            'is_critical' => false,
-        ];
+        $sampleLabel = $this->firstOrFallbackLabel($orderedLabels);
+        $innerLbxName = "ptouch-tjkt-{$thermalPreset}.lbx";
 
         $labelXml = $this->buildLbxsLabelXml($sampleLabel, $thermalPreset, $showLocation);
         $propXml = $this->buildPropXml();
-        $csvData = $this->buildEmbeddedCsv($orderedLabels, $showLocation);
+        $innerLbxBinary = $this->packZipEntries([
+            'label.xml' => $labelXml,
+            'prop.xml' => $propXml,
+        ], 'ptouch_inner_lbx_');
 
-        $tmpFile = tempnam(sys_get_temp_dir(), 'ptouch_lbxs_');
-        if ($tmpFile === false) {
-            throw new RuntimeException('Gagal membuat file sementara .lbxs.');
+        $csvData = $this->buildEmbeddedCsv($orderedLabels, $showLocation, $thermalPreset);
+        $configJson = json_encode([
+            'Version' => '1.0',
+            'CurrentLbx' => $innerLbxName,
+            'CurrentCsv' => 'Database.csv',
+        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+
+        if ($configJson === false) {
+            throw new RuntimeException('Gagal menyusun config.json untuk .lbxs.');
         }
 
-        $zip = new ZipArchive;
-        if ($zip->open($tmpFile, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
-            @unlink($tmpFile);
-            throw new RuntimeException('Gagal membuat arsip .lbxs.');
-        }
+        $binary = $this->packZipEntries([
+            'config.json' => $configJson,
+            'Database.csv' => $csvData,
+            $innerLbxName => $innerLbxBinary,
+        ], 'ptouch_lbxs_');
 
-        try {
-            $zip->addFromString('label.xml', $labelXml);
-            $zip->addFromString('prop.xml', $propXml);
-            $zip->addFromString('database.csv', $csvData);
-            $zip->close();
-
-            $binary = file_get_contents($tmpFile);
-            if ($binary === false) {
-                throw new RuntimeException('Gagal membaca file .lbxs hasil generate.');
-            }
-
-            return [
-                'binary' => $binary,
-                'extension' => 'lbxs',
-                'mime' => 'application/octet-stream',
-                'preset' => $thermalPreset,
-            ];
-        } finally {
-            @unlink($tmpFile);
-        }
+        return [
+            'binary' => $binary,
+            'extension' => 'lbxs',
+            'mime' => 'application/octet-stream',
+            'preset' => $thermalPreset,
+            'inner_lbx' => $innerLbxName,
+        ];
     }
 
     /**
-     * Membangun isi XML label.xml sesuai struktur Brother P-touch Editor 6.x Windows.
+     * Membangun isi XML label.xml untuk file .lbx berdiri sendiri (strip multi-label).
      *
      * @param  Collection<int, array<string, mixed>>  $labels
      */
@@ -381,7 +319,10 @@ class PtouchLbxService
         $contentWidthPt = ($count * $geom['slot_w']) + (max(0, $count - 1) * $geom['gap']);
         $totalHeightPt = round((self::MARGIN_EDGE_PT * 2) + $contentWidthPt, 1);
 
-        [$doc, $root, $objects] = $this->createBaseLabelDocument($tape, $contentWidthPt, $totalHeightPt);
+        $firstLabel = $this->firstOrFallbackLabel($labels);
+        $paperColor = $this->resolvePaperColor($thermalPreset, $firstLabel);
+
+        [$doc, , $objects] = $this->createBaseLabelDocument($tape, $contentWidthPt, $totalHeightPt, $paperColor);
 
         foreach ($labels->values() as $index => $label) {
             $slotX = self::MARGIN_EDGE_PT + ($index * ($geom['slot_w'] + $geom['gap']));
@@ -394,16 +335,15 @@ class PtouchLbxService
             };
         }
 
-        $xml = $doc->saveXML();
-        if ($xml === false) {
-            throw new RuntimeException('Gagal men-serialisasi label.xml.');
-        }
-
-        return $xml;
+        return $this->serializeXml($doc, 'Gagal men-serialisasi label.xml.');
     }
 
     /**
-     * Membangun label.xml untuk 1 template tunggal + binding database tertanam (.lbxs).
+     * Membangun label.xml untuk template tunggal (.lbxs) sesuai schema P-touch Editor 6 + PT-P750W.
+     *
+     * Untuk preset sub-25mm (`micro_12x12`), dua stiker identik ditempatkan berdampingan
+     * (`28pt + 3.6pt + 28pt = 59.6pt`, total `70.8pt` = 25mm tepat) agar memenuhi panjang potong
+     * minimum hardware Auto-Cut PT-P750W sekaligus memberi cadangan stiker per perangkat.
      *
      * @param  array<string, mixed>  $sampleLabel
      */
@@ -415,71 +355,71 @@ class PtouchLbxService
         $geom = self::PRESET_GEOMETRY[$thermalPreset];
         $tape = self::TAPE_SPECS[$geom['tape_mm']];
 
-        $contentWidthPt = $geom['slot_w'];
+        // Sub-25mm (micro_12x12) menggunakan lebar konten 59.6pt -> total 70.8pt (25mm min auto-cut)
+        $contentWidthPt = $thermalPreset === 'micro_12x12' ? 59.6 : $geom['slot_w'];
         $totalHeightPt = round((self::MARGIN_EDGE_PT * 2) + $contentWidthPt, 1);
+        $paperColor = $this->resolvePaperColor($thermalPreset, $sampleLabel);
 
-        [$doc, $root, $objects] = $this->createBaseLabelDocument($tape, $contentWidthPt, $totalHeightPt);
+        [$doc, $root, $objects] = $this->createBaseLabelDocument($tape, $contentWidthPt, $totalHeightPt, $paperColor);
 
-        $bindings = [];
         $slotX = self::MARGIN_EDGE_PT;
 
-        match ($thermalPreset) {
-            'micro_12x12' => $this->appendMicroSticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], true, $bindings),
-            'mini_12' => $this->appendMiniSticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], true, $bindings),
-            'flag_12' => $this->appendFlagSticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], true, $bindings),
-            default => $this->appendMedium24Sticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], $showLocation, true, $bindings),
-        };
-
-        $this->appendDatabaseSection($doc, $root, $bindings);
-
-        $xml = $doc->saveXML();
-        if ($xml === false) {
-            throw new RuntimeException('Gagal men-serialisasi label.xml (.lbxs).');
+        if ($thermalPreset === 'micro_12x12') {
+            $this->appendMicroDualCutBlock($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], true);
+        } else {
+            match ($thermalPreset) {
+                'mini_12' => $this->appendMiniSticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], true),
+                'flag_12' => $this->appendFlagSticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], true),
+                default => $this->appendMedium24Sticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], $showLocation, true),
+            };
         }
 
-        return $xml;
+        $this->appendDatabaseSection($doc, $root);
+
+        return $this->serializeXml($doc, 'Gagal men-serialisasi label.xml (.lbxs).');
     }
 
     /**
-     * Membangun database.csv (UTF-8 BOM, CRLF) untuk ditanam di dalam arsip .lbxs.
+     * Membangun Database.csv tanpa header, double-quoted, UTF-8 tanpa BOM, dan CRLF (`\r\n`).
+     *
+     * Kolom posisional:
+     * - F1: QR_CODE (kode QR penuh)
+     * - F2: DISPLAY_CODE (kode pendek untuk Micro 12x12mm atau kode penuh untuk preset lain)
+     * - F3: HEADER (INVENTARIS TJKT / Alat Kritis / Kit Custom)
+     * - F4: NAMA_ALAT
+     * - F5: META_INFO (lokasi jika diaktifkan, atau S/N / kode katalog / tahun)
      *
      * @param  Collection<int, array<string, mixed>>  $labels
      */
-    public function buildEmbeddedCsv(Collection $labels, bool $showLocation = false): string
+    public function buildEmbeddedCsv(Collection $labels, bool $showLocation = false, string $preset = 'medium_24'): string
     {
-        $stream = fopen('php://temp', 'r+');
-        if ($stream === false) {
-            throw new RuntimeException('Gagal membuat buffer CSV database .lbxs.');
-        }
-
-        fwrite($stream, "\xEF\xBB\xBF");
-        fputcsv($stream, self::CSV_COLUMNS);
+        $lines = [];
+        $useShortDisplay = $this->resolveThermalPreset($preset) === 'micro_12x12';
 
         foreach ($labels as $label) {
             $code = $this->cleanText((string) ($label['code'] ?? ''));
             $shortCode = preg_replace('/^TJKT-/', '', $code) ?: $code;
+            $displayCode = $useShortDisplay ? $shortCode : $code;
+            $header = $this->cleanText($this->headerText($label, compact: $this->resolveThermalPreset($preset) === 'flag_12'));
+            $name = $this->cleanText((string) ($label['name'] ?? ''));
+            $meta = $this->cleanText($this->metaText($label, $showLocation));
+            if ($meta === '') {
+                $meta = '-';
+            }
 
-            fputcsv($stream, [
-                $this->csvSafe($code),
-                $this->csvSafe($shortCode),
-                $this->csvSafe($this->headerText($label)),
-                $this->csvSafe((string) ($label['name'] ?? '')),
-                $this->csvSafe($this->metaText($label, $showLocation)),
-                $this->csvSafe((string) ($label['asset_code'] ?? '')),
-                $this->csvSafe((string) ($label['factory_sn'] ?? '')),
-                $this->csvSafe($showLocation ? (string) ($label['meta'] ?? '') : ''),
-            ]);
+            $row = [$code, $displayCode, $header, $name, $meta];
+            $quoted = array_map(
+                fn (string $cell): string => '"'.str_replace('"', '""', mb_substr($cell, 0, 255, 'UTF-8')).'"',
+                $row,
+            );
+            $lines[] = implode(',', $quoted);
         }
 
-        rewind($stream);
-        $raw = (string) stream_get_contents($stream);
-        fclose($stream);
-
-        return str_replace("\n", "\r\n", str_replace("\r\n", "\n", $raw));
+        return implode("\r\n", $lines)."\r\n";
     }
 
     /**
-     * Membangun prop.xml sesuai standar P-touch Editor 6.7.1.0 Windows.
+     * Membangun prop.xml sesuai standar Brother P-touch Editor (UTF-8 tanpa BOM).
      */
     public function buildPropXml(): string
     {
@@ -494,7 +434,7 @@ class PtouchLbxService
         $nowUtc = now('UTC')->format('Y-m-d\TH:i:s\Z');
 
         $fields = [
-            [self::NS_META, 'meta:appName', 'P-touch Editor 6.7.1.0 Windows'],
+            [self::NS_META, 'meta:appName', 'P-touch Editor'],
             [self::NS_DC, 'dc:title', 'INVENTARIS TJKT'],
             [self::NS_DC, 'dc:subject', ''],
             [self::NS_DC, 'dc:creator', 'LATEKAJE v4'],
@@ -504,7 +444,7 @@ class PtouchLbxService
             [self::NS_DCTERMS, 'dcterms:created', $nowUtc],
             [self::NS_DCTERMS, 'dcterms:modified', $nowUtc],
             [self::NS_META, 'meta:lastPrinted', ''],
-            [self::NS_META, 'meta:modifiedBy', ''],
+            [self::NS_META, 'meta:modifiedBy', 'LATEKAJE v4'],
             [self::NS_META, 'meta:revision', '1'],
             [self::NS_META, 'meta:editTime', '0'],
             [self::NS_META, 'meta:numPages', '1'],
@@ -522,12 +462,7 @@ class PtouchLbxService
             $root->appendChild($el);
         }
 
-        $xml = $doc->saveXML();
-        if ($xml === false) {
-            throw new RuntimeException('Gagal men-serialisasi prop.xml.');
-        }
-
-        return $xml;
+        return $this->serializeXml($doc, 'Gagal men-serialisasi prop.xml.');
     }
 
     /**
@@ -536,8 +471,12 @@ class PtouchLbxService
      * @param  array<string, string|float>  $tape
      * @return array{0: DOMDocument, 1: DOMElement, 2: DOMElement}
      */
-    private function createBaseLabelDocument(array $tape, float $contentWidthPt, float $totalHeightPt): array
-    {
+    private function createBaseLabelDocument(
+        array $tape,
+        float $contentWidthPt,
+        float $totalHeightPt,
+        string $paperColor = '#FFFFFF',
+    ): array {
         $doc = new DOMDocument('1.0', 'UTF-8');
         $doc->formatOutput = false;
 
@@ -550,17 +489,17 @@ class PtouchLbxService
         $root->setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:database', self::NS_DATABASE);
         $root->setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:table', self::NS_TABLE);
         $root->setAttributeNS('http://www.w3.org/2000/xmlns/', 'xmlns:cable', self::NS_CABLE);
-        $root->setAttribute('version', '1.10');
-        $root->setAttribute('generator', 'P-touch Editor 6.7.1.0 Windows');
+        $root->setAttribute('version', '1.11');
+        $root->setAttribute('generator', 'P-touch Editor 6.13.0.0 Windows');
         $doc->appendChild($root);
 
         $body = $doc->createElementNS(self::NS_PT, 'pt:body');
-        $body->setAttribute('currentSheet', 'Sheet 1');
+        $body->setAttribute('currentSheet', '1');
         $body->setAttribute('direction', 'LTR');
         $root->appendChild($body);
 
         $sheet = $doc->createElementNS(self::NS_STYLE, 'style:sheet');
-        $sheet->setAttribute('name', 'Sheet 1');
+        $sheet->setAttribute('name', '1');
         $body->appendChild($sheet);
 
         $paper = $doc->createElementNS(self::NS_STYLE, 'style:paper');
@@ -576,13 +515,13 @@ class PtouchLbxService
         $paper->setAttribute('monochromeDisplay', 'true');
         $paper->setAttribute('printColorDisplay', 'false');
         $paper->setAttribute('printColorsID', '0');
-        $paper->setAttribute('paperColor', '#FFFFFF');
+        $paper->setAttribute('paperColor', $paperColor);
         $paper->setAttribute('paperInk', '#000000');
         $paper->setAttribute('split', '1');
         $paper->setAttribute('format', (string) $tape['format']);
         $paper->setAttribute('backgroundTheme', '0');
-        $paper->setAttribute('printerID', '30256');
-        $paper->setAttribute('printerName', 'Brother PT-P710BT');
+        $paper->setAttribute('printerID', '26672');
+        $paper->setAttribute('printerName', 'Brother PT-P750W');
         $sheet->appendChild($paper);
 
         $cutLine = $doc->createElementNS(self::NS_STYLE, 'style:cutLine');
@@ -612,51 +551,77 @@ class PtouchLbxService
     }
 
     /**
-     * Menyisipkan metadata koneksi database.csv & daftar mergeFields di bawah <pt:document>.
-     *
-     * @param  list<array{objectName: string, fieldName: string, fieldIndex: int}>  $bindings
+     * Menyisipkan <database:database> resmi P-touch Editor 6 (Database.csv headerless F1..F5).
      */
-    private function appendDatabaseSection(DOMDocument $doc, DOMElement $root, array $bindings): void
+    private function appendDatabaseSection(DOMDocument $doc, DOMElement $root): void
     {
         $database = $doc->createElementNS(self::NS_DATABASE, 'database:database');
+        $database->setAttribute('type', 'FILE');
+        $database->setAttribute('databasePath', 'Database.csv');
+        $database->setAttribute('mergeTable', 'Database.csv');
+        $database->setAttribute('mergeTableType', 'TABLE');
+        $database->setAttribute('currentRecord', '1');
+        $database->setAttribute('containsFieldName', 'false');
+        $database->setAttribute('readonly', 'true');
+        $database->setAttribute('cellWidths', '0');
 
-        $info = $doc->createElementNS(self::NS_DATABASE, 'database:databaseInfo');
-        $info->setAttribute('fileName', 'database.csv');
-        $info->setAttribute('tableName', 'database.csv');
-        $info->setAttribute('header', 'true');
-        $info->setAttribute('delimiter', ',');
-        $info->setAttribute('codePage', '65001');
-        $info->setAttribute('readOnly', 'false');
-        $info->setAttribute('embed', 'true');
-        $database->appendChild($info);
-
-        $fieldsEl = $doc->createElementNS(self::NS_DATABASE, 'database:fields');
-        foreach (self::CSV_COLUMNS as $idx => $colName) {
-            $fieldEl = $doc->createElementNS(self::NS_DATABASE, 'database:field');
-            $fieldEl->setAttribute('index', (string) ($idx + 1));
-            $fieldEl->setAttribute('name', $colName);
-            $fieldsEl->appendChild($fieldEl);
+        $stylesEl = $doc->createElementNS(self::NS_DATABASE, 'database:dbMergeFieldStyles');
+        foreach (self::LBXS_FIELDS as $field) {
+            $styleEl = $doc->createElementNS(self::NS_DATABASE, 'database:dbMergeFieldStyle');
+            $styleEl->setAttribute('name', $field);
+            $styleEl->setAttribute('fieldName', $field);
+            $styleEl->setAttribute('joinedField', 'false');
+            $stylesEl->appendChild($styleEl);
         }
-        $database->appendChild($fieldsEl);
+        $database->appendChild($stylesEl);
 
-        $mergeFieldsEl = $doc->createElementNS(self::NS_DATABASE, 'database:mergeFields');
-        foreach ($bindings as $binding) {
-            $mergeEl = $doc->createElementNS(self::NS_DATABASE, 'database:mergeField');
-            $mergeEl->setAttribute('objectName', $binding['objectName']);
-            $mergeEl->setAttribute('fieldName', $binding['fieldName']);
-            $mergeEl->setAttribute('fieldIndex', (string) $binding['fieldIndex']);
-            $mergeFieldsEl->appendChild($mergeEl);
+        $tablesEl = $doc->createElementNS(self::NS_DATABASE, 'database:dbTables');
+        $tableEl = $doc->createElementNS(self::NS_DATABASE, 'database:dbTable');
+        $tableEl->setAttribute('name', 'Database.csv');
+        foreach (self::LBXS_FIELDS as $field) {
+            $fieldEl = $doc->createElementNS(self::NS_DATABASE, 'database:dbField');
+            $fieldEl->setAttribute('fieldName', $field);
+            $fieldEl->setAttribute('joinedField', 'false');
+            $fieldEl->setAttribute('removeEmptyLine', 'false');
+            $tableEl->appendChild($fieldEl);
         }
-        $database->appendChild($mergeFieldsEl);
+        $tablesEl->appendChild($tableEl);
+        $database->appendChild($tablesEl);
 
         $root->appendChild($database);
     }
 
     /**
-     * Preset 1: XXS Micro 12×12mm (Pita TZe 12mm Putih) — QR mini + kode pendek (NET-0001).
+     * Preset 1a (.lbxs 25mm Auto-Cut): 2 stiker Micro 12x12mm berdampingan (`28 + 3.6 + 28 = 59.6pt`).
      *
      * @param  array<string, mixed>  $label
-     * @param  list<array{objectName: string, fieldName: string, fieldIndex: int}>  $bindings
+     */
+    private function appendMicroDualCutBlock(
+        DOMDocument $doc,
+        DOMElement $objects,
+        array $label,
+        float $slotX,
+        float $topY,
+        float $height,
+        bool $bindDatabase = false,
+    ): void {
+        $tileW = 28.0;
+        $gapW = 3.6;
+
+        $this->appendMicroStickerTile($doc, $objects, $label, $slotX, $topY, $tileW, $height, $bindDatabase);
+
+        // Tanda batas potong atas & bawah di antara 2 stiker micro
+        $cutX = $slotX + $tileW + 1.5;
+        $this->addRect($doc, $objects, $cutX, $topY, 0.6, 3.6, 0.2, true);
+        $this->addRect($doc, $objects, $cutX, $topY + $height - 3.6, 0.6, 3.6, 0.2, true);
+
+        $this->appendMicroStickerTile($doc, $objects, $label, $slotX + $tileW + $gapW, $topY, $tileW, $height, $bindDatabase);
+    }
+
+    /**
+     * Preset 1b (.lbx strip): XXS Micro 12x12mm tunggal (34pt).
+     *
+     * @param  array<string, mixed>  $label
      */
     private function appendMicroSticker(
         DOMDocument $doc,
@@ -666,36 +631,49 @@ class PtouchLbxService
         float $topY,
         float $height,
         bool $bindDatabase = false,
-        array &$bindings = [],
     ): void {
-        $slotW = self::PRESET_GEOMETRY['micro_12x12']['slot_w'];
+        $this->appendMicroStickerTile($doc, $objects, $label, $slotX, $topY, self::PRESET_GEOMETRY['micro_12x12']['slot_w'], $height, $bindDatabase);
+    }
+
+    /**
+     * @param  array<string, mixed>  $label
+     */
+    private function appendMicroStickerTile(
+        DOMDocument $doc,
+        DOMElement $objects,
+        array $label,
+        float $slotX,
+        float $topY,
+        float $slotW,
+        float $height,
+        bool $bindDatabase = false,
+    ): void {
         $code = $this->cleanText((string) ($label['code'] ?? ''));
         $shortCode = preg_replace('/^TJKT-/', '', $code) ?: $code;
 
         $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.4, false);
-        $this->addQrBarcode($doc, $objects, $slotX + 7.0, $topY + 0.8, 20.0, $code, '0.8pt', false, $bindDatabase ? 'QR_CODE' : null, $bindings);
+        $qrOffsetX = round(($slotW - 20.0) / 2, 1);
+        $this->addQrBarcode($doc, $objects, $slotX + $qrOffsetX, $topY + 0.8, 20.0, $code, '0.8pt', false, $bindDatabase ? 'F1' : null);
         $this->addText(
             $doc,
             $objects,
-            $slotX + 1.0,
+            $slotX + 0.6,
             $topY + 21.2,
-            $slotW - 2.0,
+            $slotW - 1.2,
             6.2,
             $shortCode,
             fontName: 'Consolas',
-            fontSizePt: 4.6,
+            fontSizePt: 4.5,
             bold: true,
             align: 'CENTER',
-            dbField: $bindDatabase ? 'SHORT_CODE' : null,
-            bindings: $bindings,
+            dbField: $bindDatabase ? 'F2' : null,
         );
     }
 
     /**
-     * Preset 2: XS Mini 40×12mm (Pita TZe 12mm Putih) — QR + Header + Kode + Nama Alat.
+     * Preset 2: XS Mini 40x12mm (Pita TZe 12mm Putih) — QR + Header + Kode + Nama Alat.
      *
      * @param  array<string, mixed>  $label
-     * @param  list<array{objectName: string, fieldName: string, fieldIndex: int}>  $bindings
      */
     private function appendMiniSticker(
         DOMDocument $doc,
@@ -705,7 +683,6 @@ class PtouchLbxService
         float $topY,
         float $height,
         bool $bindDatabase = false,
-        array &$bindings = [],
     ): void {
         $slotW = self::PRESET_GEOMETRY['mini_12']['slot_w'];
         $code = $this->cleanText((string) ($label['code'] ?? ''));
@@ -713,21 +690,20 @@ class PtouchLbxService
         $header = $this->headerText($label);
 
         $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.5, false);
-        $this->addQrBarcode($doc, $objects, $slotX + 1.8, $topY + 1.4, 25.2, $code, '1.2pt', false, $bindDatabase ? 'QR_CODE' : null, $bindings);
+        $this->addQrBarcode($doc, $objects, $slotX + 2.0, $topY + 2.0, 24.0, $code, '0.8pt', false, $bindDatabase ? 'F1' : null);
 
-        $textX = $slotX + 29.0;
-        $textW = $slotW - 31.0;
+        $textX = $slotX + 28.0;
+        $textW = $slotW - 30.0;
 
-        $this->addText($doc, $objects, $textX, $topY + 1.0, $textW, 6.4, $header, 'Arial', 4.8, true, 'LEFT', dbField: $bindDatabase ? 'HEADER' : null, bindings: $bindings);
-        $this->addText($doc, $objects, $textX, $topY + 8.0, $textW, 9.6, $code, 'Consolas', 7.2, true, 'LEFT', dbField: $bindDatabase ? 'QR_CODE' : null, bindings: $bindings);
-        $this->addText($doc, $objects, $textX, $topY + 18.0, $textW, 8.6, $name, 'Arial', 5.6, false, 'LEFT', dbField: $bindDatabase ? 'NAMA_ALAT' : null, bindings: $bindings);
+        $this->addText($doc, $objects, $textX, $topY + 1.0, $textW, 6.4, $header, 'Arial', 4.8, true, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
+        $this->addText($doc, $objects, $textX, $topY + 8.0, $textW, 9.6, $code, 'Consolas', 7.2, true, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
+        $this->addText($doc, $objects, $textX, $topY + 18.0, $textW, 8.6, $name, 'Helsinki Narrow', 5.8, true, 'LEFT', dbField: $bindDatabase ? 'F4' : null);
     }
 
     /**
-     * Preset 3: CF Cable Flag 72×12mm (Pita TZe 12mm Kuning) — 2 sayap QR + zona lipat kabel tengah.
+     * Preset 3: CF Cable Flag 72x12mm (Pita TZe 12mm Kuning) — 2 sayap QR + zona lipat kabel tengah.
      *
      * @param  array<string, mixed>  $label
-     * @param  list<array{objectName: string, fieldName: string, fieldIndex: int}>  $bindings
      */
     private function appendFlagSticker(
         DOMDocument $doc,
@@ -737,7 +713,6 @@ class PtouchLbxService
         float $topY,
         float $height,
         bool $bindDatabase = false,
-        array &$bindings = [],
     ): void {
         $slotW = self::PRESET_GEOMETRY['flag_12']['slot_w'];
         $wingW = 76.5;
@@ -750,7 +725,7 @@ class PtouchLbxService
         $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.5, false);
 
         // Sayap kiri
-        $this->appendFlagWing($doc, $objects, $slotX, $topY, $wingW, $code, $name, $header, $bindDatabase, $bindings);
+        $this->appendFlagWing($doc, $objects, $slotX, $topY, $wingW, $code, $name, $header, $bindDatabase);
 
         // Zona lipat tengah (18mm = 51.1pt) — teks statis
         $foldX = $slotX + $wingW;
@@ -758,12 +733,9 @@ class PtouchLbxService
         $this->addText($doc, $objects, $foldX + 2.0, $topY + 8.5, $foldW - 4.0, 11.0, 'LIPAT DI KABEL', 'Arial', 4.8, true, 'CENTER');
 
         // Sayap kanan (cermin agar mudah dipindai dari kedua sisi kabel)
-        $this->appendFlagWing($doc, $objects, $foldX + $foldW, $topY, $wingW, $code, $name, $header, $bindDatabase, $bindings);
+        $this->appendFlagWing($doc, $objects, $foldX + $foldW, $topY, $wingW, $code, $name, $header, $bindDatabase);
     }
 
-    /**
-     * @param  list<array{objectName: string, fieldName: string, fieldIndex: int}>  $bindings
-     */
     private function appendFlagWing(
         DOMDocument $doc,
         DOMElement $objects,
@@ -774,23 +746,21 @@ class PtouchLbxService
         string $name,
         string $header,
         bool $bindDatabase = false,
-        array &$bindings = [],
     ): void {
-        $this->addQrBarcode($doc, $objects, $wingX + 1.6, $topY + 1.4, 25.2, $code, '1.2pt', false, $bindDatabase ? 'QR_CODE' : null, $bindings);
+        $this->addQrBarcode($doc, $objects, $wingX + 1.8, $topY + 2.0, 24.0, $code, '0.8pt', false, $bindDatabase ? 'F1' : null);
 
-        $textX = $wingX + 28.2;
-        $textW = $wingW - 30.0;
+        $textX = $wingX + 27.6;
+        $textW = $wingW - 29.4;
 
-        $this->addText($doc, $objects, $textX, $topY + 1.0, $textW, 6.2, $header, 'Arial', 4.4, true, 'LEFT', dbField: $bindDatabase ? 'HEADER' : null, bindings: $bindings);
-        $this->addText($doc, $objects, $textX, $topY + 7.8, $textW, 9.2, $code, 'Consolas', 6.0, true, 'LEFT', dbField: $bindDatabase ? 'QR_CODE' : null, bindings: $bindings);
-        $this->addText($doc, $objects, $textX, $topY + 17.6, $textW, 8.6, $name, 'Arial', 4.8, false, 'LEFT', dbField: $bindDatabase ? 'NAMA_ALAT' : null, bindings: $bindings);
+        $this->addText($doc, $objects, $textX, $topY + 1.0, $textW, 6.2, $header, 'Arial', 4.4, true, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
+        $this->addText($doc, $objects, $textX, $topY + 7.8, $textW, 9.2, $code, 'Consolas', 6.0, true, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
+        $this->addText($doc, $objects, $textX, $topY + 17.6, $textW, 8.6, $name, 'Helsinki Narrow', 5.0, true, 'LEFT', dbField: $bindDatabase ? 'F4' : null);
     }
 
     /**
-     * Preset 4: M Sedang 55×24mm (Pita TZe 24mm Putih / Kuning) — QR besar + Header + Kode + Nama + Info Meta.
+     * Preset 4: M Sedang 55x24mm (Pita TZe 24mm Putih / Kuning) — QR + badge header terbalik + Kode + Nama + Info Meta.
      *
      * @param  array<string, mixed>  $label
-     * @param  list<array{objectName: string, fieldName: string, fieldIndex: int}>  $bindings
      */
     private function appendMedium24Sticker(
         DOMDocument $doc,
@@ -801,7 +771,6 @@ class PtouchLbxService
         float $height,
         bool $showLocation,
         bool $bindDatabase = false,
-        array &$bindings = [],
     ): void {
         $slotW = self::PRESET_GEOMETRY['medium_24']['slot_w'];
         $code = $this->cleanText((string) ($label['code'] ?? ''));
@@ -813,18 +782,34 @@ class PtouchLbxService
         }
 
         $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.6, false);
-        $this->addQrBarcode($doc, $objects, $slotX + 3.0, $topY + 3.0, 45.0, $code, '1.6pt', true, $bindDatabase ? 'QR_CODE' : null, $bindings);
+        $this->addQrBarcode($doc, $objects, $slotX + 3.0, $topY + 3.0, 45.0, $code, '1.6pt', false, $bindDatabase ? 'F1' : null);
 
         $textX = $slotX + 51.0;
         $textW = $slotW - 54.0;
 
-        $this->addText($doc, $objects, $textX, $topY + 2.0, $textW, 9.4, $header, 'Arial', 7.0, true, 'LEFT', dbField: $bindDatabase ? 'HEADER' : null, bindings: $bindings);
-        $this->addRect($doc, $objects, $textX, $topY + 12.0, $textW, 0.7, 0.5, true);
-        $this->addText($doc, $objects, $textX, $topY + 14.0, $textW, 12.2, $code, 'Consolas', 9.2, true, 'LEFT', dbField: $bindDatabase ? 'QR_CODE' : null, bindings: $bindings);
-        $this->addText($doc, $objects, $textX, $topY + 26.8, $textW, 12.0, $name, 'Arial', 7.2, true, 'LEFT', autoLf: true, dbField: $bindDatabase ? 'NAMA_ALAT' : null, bindings: $bindings);
+        // Badge header hitam solid + teks OUTLINE terbalik (aturan monokrom P-touch)
+        $this->addRect($doc, $objects, $textX, $topY + 2.0, $textW, 9.6, 0.5, true);
+        $this->addText(
+            $doc,
+            $objects,
+            $textX + 2.0,
+            $topY + 2.3,
+            $textW - 4.0,
+            9.0,
+            $header,
+            fontName: 'Helsinki Narrow',
+            fontSizePt: 6.6,
+            bold: true,
+            align: 'CENTER',
+            dbField: $bindDatabase ? 'F3' : null,
+            inverted: true,
+        );
+
+        $this->addText($doc, $objects, $textX, $topY + 13.0, $textW, 12.2, $code, 'Consolas', 9.2, true, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
+        $this->addText($doc, $objects, $textX, $topY + 26.0, $textW, 12.6, $name, 'Helsinki Narrow', 7.4, true, 'LEFT', autoLf: true, dbField: $bindDatabase ? 'F4' : null);
 
         if ($metaLine !== '') {
-            $this->addText($doc, $objects, $textX, $topY + 39.8, $textW, 9.2, $metaLine, 'Arial', 5.8, false, 'LEFT', dbField: $bindDatabase ? 'META_INFO' : null, bindings: $bindings);
+            $this->addText($doc, $objects, $textX, $topY + 39.4, $textW, 9.2, $metaLine, 'Arial', 5.8, false, 'LEFT', dbField: $bindDatabase ? 'F5' : null);
         }
     }
 
@@ -847,7 +832,7 @@ class PtouchLbxService
             $h,
             penStyle: $filled ? 'NULL' : 'INSIDEFRAME',
             penWidthPt: $strokePt,
-            brushStyle: $filled ? 'SOLID' : 'NULL',
+            brushStyle: $filled ? 'PATTERN' : 'NULL',
             objectName: 'Shape'.(++$this->objectSeq),
         );
         $rect->appendChild($objStyle);
@@ -861,9 +846,6 @@ class PtouchLbxService
         $objects->appendChild($rect);
     }
 
-    /**
-     * @param  list<array{objectName: string, fieldName: string, fieldIndex: int}>  $bindings
-     */
     private function addQrBarcode(
         DOMDocument $doc,
         DOMElement $objects,
@@ -874,13 +856,13 @@ class PtouchLbxService
         string $cellSizePt,
         bool $margin,
         ?string $dbField = null,
-        array &$bindings = [],
     ): void {
         if ($payload === '') {
             return;
         }
 
-        $objectName = 'QR'.(++$this->objectSeq);
+        $seq = ++$this->objectSeq;
+        $objectName = 'QR'.$seq;
 
         $barcode = $doc->createElementNS(self::NS_BARCODE, 'barcode:barcode');
         $objStyle = $this->createObjectStyle(
@@ -893,18 +875,19 @@ class PtouchLbxService
             penWidthPt: 0.5,
             brushStyle: 'NULL',
             objectName: $objectName,
+            objectSeq: $seq,
             dbField: $dbField,
         );
         $barcode->appendChild($objStyle);
 
         $barcodeStyle = $doc->createElementNS(self::NS_BARCODE, 'barcode:barcodeStyle');
         $barcodeStyle->setAttribute('protocol', 'QRCODE');
-        $barcodeStyle->setAttribute('lengths', '0');
+        $barcodeStyle->setAttribute('lengths', '48');
         $barcodeStyle->setAttribute('zeroFill', 'false');
         $barcodeStyle->setAttribute('barWidth', '0.8pt');
         $barcodeStyle->setAttribute('barRatio', '1:3');
         $barcodeStyle->setAttribute('humanReadable', 'false');
-        $barcodeStyle->setAttribute('humanReadableAlignment', 'LEFT');
+        $barcodeStyle->setAttribute('humanReadableAlignment', 'CENTER');
         $barcodeStyle->setAttribute('checkDigit', 'false');
         $barcodeStyle->setAttribute('autoLengths', 'true');
         $barcodeStyle->setAttribute('margin', $margin ? 'true' : 'false');
@@ -926,19 +909,8 @@ class PtouchLbxService
         $barcode->appendChild($data);
 
         $objects->appendChild($barcode);
-
-        if ($dbField !== null && ($fieldIndex = $this->columnIndex($dbField)) > 0) {
-            $bindings[] = [
-                'objectName' => $objectName,
-                'fieldName' => $dbField,
-                'fieldIndex' => $fieldIndex,
-            ];
-        }
     }
 
-    /**
-     * @param  list<array{objectName: string, fieldName: string, fieldIndex: int}>  $bindings
-     */
     private function addText(
         DOMDocument $doc,
         DOMElement $objects,
@@ -953,14 +925,15 @@ class PtouchLbxService
         string $align,
         bool $autoLf = false,
         ?string $dbField = null,
-        array &$bindings = [],
+        bool $inverted = false,
     ): void {
         $text = $this->cleanText($content);
         if ($text === '') {
             return;
         }
 
-        $objectName = 'Text'.(++$this->objectSeq);
+        $seq = ++$this->objectSeq;
+        $objectName = 'Text'.$seq;
 
         $textEl = $doc->createElementNS(self::NS_TEXT, 'text:text');
         $objStyle = $this->createObjectStyle(
@@ -973,11 +946,12 @@ class PtouchLbxService
             penWidthPt: 0.5,
             brushStyle: 'NULL',
             objectName: $objectName,
+            objectSeq: $seq,
             dbField: $dbField,
         );
         $textEl->appendChild($objStyle);
 
-        $textEl->appendChild($this->createFontInfo($doc, $fontName, $fontSizePt, $bold));
+        $textEl->appendChild($this->createFontInfo($doc, $fontName, $fontSizePt, $bold, $inverted));
 
         $textControl = $doc->createElementNS(self::NS_TEXT, 'text:textControl');
         $textControl->setAttribute('control', 'FIXEDFRAME');
@@ -1014,18 +988,10 @@ class PtouchLbxService
 
         $stringItem = $doc->createElementNS(self::NS_TEXT, 'text:stringItem');
         $stringItem->setAttribute('charLen', (string) mb_strlen($text, 'UTF-8'));
-        $stringItem->appendChild($this->createFontInfo($doc, $fontName, $fontSizePt, $bold));
+        $stringItem->appendChild($this->createFontInfo($doc, $fontName, $fontSizePt, $bold, $inverted));
         $textEl->appendChild($stringItem);
 
         $objects->appendChild($textEl);
-
-        if ($dbField !== null && ($fieldIndex = $this->columnIndex($dbField)) > 0) {
-            $bindings[] = [
-                'objectName' => $objectName,
-                'fieldName' => $dbField,
-                'fieldIndex' => $fieldIndex,
-            ];
-        }
     }
 
     private function createObjectStyle(
@@ -1038,6 +1004,7 @@ class PtouchLbxService
         float $penWidthPt,
         string $brushStyle,
         string $objectName,
+        int $objectSeq = 0,
         ?string $dbField = null,
     ): DOMElement {
         $objStyle = $doc->createElementNS(self::NS_PT, 'pt:objectStyle');
@@ -1064,38 +1031,42 @@ class PtouchLbxService
         $brush->setAttribute('style', $brushStyle);
         $brush->setAttribute('color', '#000000');
         $brush->setAttribute('printColorNumber', '1');
-        $brush->setAttribute('id', '0');
+        $brush->setAttribute('id', $brushStyle === 'PATTERN' ? '1' : '0');
         $objStyle->appendChild($brush);
 
         $expanded = $doc->createElementNS(self::NS_PT, 'pt:expanded');
         $expanded->setAttribute('objectName', $objectName);
-        $expanded->setAttribute('ID', '0');
+        if ($dbField !== null) {
+            $seqId = $objectSeq > 0 ? $objectSeq : (++$this->objectSeq);
+            $expanded->setAttribute('objectID', sprintf('a3%03x', $seqId & 0xFFF));
+            $expanded->setAttribute('ID', (string) $seqId);
+        } else {
+            $expanded->setAttribute('ID', '0');
+        }
         $expanded->setAttribute('lock', '0');
         $expanded->setAttribute('templateMergeTarget', 'LABELLIST');
-
+        $expanded->setAttribute('templateMergeType', 'NONE');
+        $expanded->setAttribute('templateMergeID', '0');
         if ($dbField !== null) {
-            $fieldIndex = (string) $this->columnIndex($dbField);
-            $expanded->setAttribute('templateMergeType', 'NAMED');
-            $expanded->setAttribute('templateMergeID', $fieldIndex);
             $expanded->setAttribute('dbMergeFieldStyleName', $dbField);
-            $expanded->setAttribute('allowOutOfBoundsTransfer', 'false');
-            $expanded->setAttribute('linkStatus', 'CONNECTED');
-            $expanded->setAttribute('linkID', $fieldIndex);
-        } else {
-            $expanded->setAttribute('templateMergeType', 'NONE');
-            $expanded->setAttribute('templateMergeID', '0');
-            $expanded->setAttribute('allowOutOfBoundsTransfer', 'false');
-            $expanded->setAttribute('linkStatus', 'NONE');
-            $expanded->setAttribute('linkID', '0');
+            $expanded->setAttribute('dbRecordOffset', '0');
         }
+        $expanded->setAttribute('allowOutOfBoundsTransfer', 'false');
+        $expanded->setAttribute('linkStatus', 'NONE');
+        $expanded->setAttribute('linkID', '0');
 
         $objStyle->appendChild($expanded);
 
         return $objStyle;
     }
 
-    private function createFontInfo(DOMDocument $doc, string $fontName, float $fontSizePt, bool $bold): DOMElement
-    {
+    private function createFontInfo(
+        DOMDocument $doc,
+        string $fontName,
+        float $fontSizePt,
+        bool $bold,
+        bool $inverted = false,
+    ): DOMElement {
         $fontInfo = $doc->createElementNS(self::NS_TEXT, 'text:ptFontInfo');
 
         $logFont = $doc->createElementNS(self::NS_TEXT, 'text:logFont');
@@ -1108,7 +1079,7 @@ class PtouchLbxService
         $fontInfo->appendChild($logFont);
 
         $fontExt = $doc->createElementNS(self::NS_TEXT, 'text:fontExt');
-        $fontExt->setAttribute('effect', 'NOEFFECT');
+        $fontExt->setAttribute('effect', $inverted ? 'OUTLINE' : 'NOEFFECT');
         $fontExt->setAttribute('underline', '0');
         $fontExt->setAttribute('strikeout', '0');
         $fontExt->setAttribute('size', $this->pt($fontSizePt));
@@ -1118,6 +1089,93 @@ class PtouchLbxService
         $fontInfo->appendChild($fontExt);
 
         return $fontInfo;
+    }
+
+    /**
+     * @param  array<string, mixed>  $label
+     */
+    private function resolvePaperColor(string $preset, array $label): string
+    {
+        if ($preset === 'flag_12') {
+            return '#ffed00';
+        }
+
+        if ($preset === 'medium_24' && (($label['category_code'] ?? '') === 'KIT' || ! empty($label['is_critical']))) {
+            return '#ffed00';
+        }
+
+        return '#FFFFFF';
+    }
+
+    /**
+     * @param  Collection<int, array<string, mixed>>  $labels
+     * @return array<string, mixed>
+     */
+    private function firstOrFallbackLabel(Collection $labels): array
+    {
+        return $labels->values()->first() ?? [
+            'code' => 'TJKT-NET-0001',
+            'name' => 'Perangkat TJKT',
+            'asset_code' => 'TJKT-NET-001',
+            'category_code' => 'NET',
+            'factory_sn' => '',
+            'meta' => '',
+            'year' => now()->format('Y'),
+            'is_critical' => false,
+        ];
+    }
+
+    /**
+     * Serialisasi XML DOMDocument dalam UTF-8 tanpa BOM & dengan tag penutup eksplisit.
+     */
+    private function serializeXml(DOMDocument $doc, string $errorMessage): string
+    {
+        $root = $doc->documentElement;
+        if (! $root) {
+            throw new RuntimeException($errorMessage);
+        }
+
+        $body = $doc->saveXML($root, LIBXML_NOEMPTYTAG);
+        if ($body === false) {
+            throw new RuntimeException($errorMessage);
+        }
+
+        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n".$body;
+    }
+
+    /**
+     * Kemas peta `['nama_file' => bytes]` ke arsip ZIP datar tanpa folder pembungkus.
+     *
+     * @param  array<string, string>  $entries
+     */
+    private function packZipEntries(array $entries, string $tempPrefix): string
+    {
+        $tmpFile = tempnam(sys_get_temp_dir(), $tempPrefix);
+        if ($tmpFile === false) {
+            throw new RuntimeException('Gagal membuat file sementara ZIP P-touch.');
+        }
+
+        $zip = new ZipArchive;
+        if ($zip->open($tmpFile, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+            @unlink($tmpFile);
+            throw new RuntimeException('Gagal membuka ZipArchive P-touch.');
+        }
+
+        try {
+            foreach ($entries as $entryName => $content) {
+                $zip->addFromString($entryName, $content);
+            }
+            $zip->close();
+
+            $binary = file_get_contents($tmpFile);
+            if ($binary === false) {
+                throw new RuntimeException('Gagal membaca hasil arsip P-touch.');
+            }
+
+            return $binary;
+        } finally {
+            @unlink($tmpFile);
+        }
     }
 
     /**
@@ -1158,23 +1216,6 @@ class PtouchLbxService
         }
 
         return '';
-    }
-
-    private function columnIndex(string $fieldName): int
-    {
-        $idx = array_search($fieldName, self::CSV_COLUMNS, true);
-
-        return $idx === false ? 0 : ($idx + 1);
-    }
-
-    private function csvSafe(string $value): string
-    {
-        $clean = str_replace(["\r", "\n"], ' ', trim($value));
-        if ($clean !== '' && in_array($clean[0], ['=', '+', '-', '@', "\t"], true)) {
-            return "'".$clean;
-        }
-
-        return $clean;
     }
 
     private function cleanText(string $value): string

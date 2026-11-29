@@ -210,10 +210,10 @@ class Phase25PrintAndCatalogTest extends TestCase
                 @unlink($tmpXlsx);
             }
 
-            // 6b. Uji UI toolbar Opsi A: tombol utama Paket P-touch (.zip) + Excel Cadangan (.xlsx), tanpa tombol CSV
+            // 6b. Uji UI toolbar: tombol utama P-touch 6 (.lbxs) + Excel Cadangan (.xlsx), tanpa tombol CSV
             $this->get('/print-qr?ids='.$unit->id.'&preset=medium_24')
                 ->assertOk()
-                ->assertSee('Paket P-touch (.zip)')
+                ->assertSee('P-touch 6 (.lbxs)')
                 ->assertSee('Excel Cadangan (.xlsx)')
                 ->assertDontSee('CSV P-touch (.csv)');
 
@@ -241,8 +241,11 @@ class Phase25PrintAndCatalogTest extends TestCase
 
                     $this->assertIsString($labelXml);
                     $this->assertIsString($propXml);
-                    $this->assertStringContainsString('P-touch Editor 6.7.1.0 Windows', $labelXml);
-                    $this->assertStringContainsString('P-touch Editor 6.7.1.0 Windows', $propXml);
+                    $this->assertStringStartsWith('<?xml ', $labelXml);
+                    $this->assertStringStartsWith('<?xml ', $propXml);
+                    $this->assertStringContainsString('P-touch Editor 6.13.0.0 Windows', $labelXml);
+                    $this->assertStringContainsString('Brother PT-P750W', $labelXml);
+                    $this->assertStringContainsString('P-touch Editor', $propXml);
                     $this->assertStringContainsString('format="'.$expect['format'].'"', $labelXml);
                     $this->assertStringContainsString('width="'.$expect['width'].'"', $labelXml);
                     $this->assertStringContainsString('protocol="QRCODE"', $labelXml);
@@ -313,7 +316,7 @@ class Phase25PrintAndCatalogTest extends TestCase
                 @unlink($tmpBundle);
             }
 
-            // 6f. Prototipe Export Native Brother P-touch Editor 6 (.lbxs: 1 Template Tunggal + database.csv tertanam)
+            // 6f. Export Native Brother P-touch Editor 6 (.lbxs: config.json + Database.csv headerless F1..F5 + inner .lbx)
             $unit2 = AssetItem::create([
                 'asset_id' => $sensorAsset->id,
                 'nomor_seri_atau_qr' => 'TJKT-IOT-8802',
@@ -325,11 +328,11 @@ class Phase25PrintAndCatalogTest extends TestCase
             ]);
             try {
                 foreach ([
-                    'micro_12x12' => ['format' => '259', 'width' => '33.6pt', 'height' => '45.2pt', 'field' => 'SHORT_CODE'],
-                    'mini_12' => ['format' => '259', 'width' => '33.6pt', 'height' => '124.6pt', 'field' => 'QR_CODE'],
-                    'flag_12' => ['format' => '259', 'width' => '33.6pt', 'height' => '215.3pt', 'field' => 'QR_CODE'],
-                    'medium_24' => ['format' => '261', 'width' => '68pt', 'height' => '167.1pt', 'field' => 'QR_CODE'],
-                    'detail_a4' => ['format' => '261', 'width' => '68pt', 'height' => '167.1pt', 'field' => 'QR_CODE'],
+                    'micro_12x12' => ['resolved' => 'micro_12x12', 'format' => '259', 'width' => '33.6pt', 'height' => '70.8pt', 'marginY' => 2.8, 'paperW' => 33.6, 'paperH' => 70.8, 'field' => 'F2', 'display1' => 'IOT-8802'],
+                    'mini_12' => ['resolved' => 'mini_12', 'format' => '259', 'width' => '33.6pt', 'height' => '124.6pt', 'marginY' => 2.8, 'paperW' => 33.6, 'paperH' => 124.6, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
+                    'flag_12' => ['resolved' => 'flag_12', 'format' => '259', 'width' => '33.6pt', 'height' => '215.3pt', 'marginY' => 2.8, 'paperW' => 33.6, 'paperH' => 215.3, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
+                    'medium_24' => ['resolved' => 'medium_24', 'format' => '261', 'width' => '68pt', 'height' => '167.1pt', 'marginY' => 8.4, 'paperW' => 68.0, 'paperH' => 167.1, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
+                    'detail_a4' => ['resolved' => 'medium_24', 'format' => '261', 'width' => '68pt', 'height' => '167.1pt', 'marginY' => 8.4, 'paperW' => 68.0, 'paperH' => 167.1, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
                 ] as $presetKey => $expect) {
                     $lbxsRes = $this->get('/print-qr/export-ptouch-lbxs?ids='.$unit->id.','.$unit2->id.'&preset='.$presetKey.'&show_location=0');
                     $lbxsRes->assertOk();
@@ -337,41 +340,115 @@ class Phase25PrintAndCatalogTest extends TestCase
                     $this->assertStringContainsString('.lbxs', (string) $lbxsRes->headers->get('Content-Disposition'));
 
                     $tmpLbxs = tempnam(sys_get_temp_dir(), 'ptouch_lbxs_test_').'.lbxs';
+                    $tmpInnerLbx = tempnam(sys_get_temp_dir(), 'ptouch_lbxs_inner_').'.lbx';
                     file_put_contents($tmpLbxs, $lbxsRes->getContent());
                     try {
                         $zip = new \ZipArchive;
                         $this->assertTrue($zip->open($tmpLbxs) === true, "Arsip .lbxs {$presetKey} gagal dibuka");
-                        $labelXml = $zip->getFromName('label.xml');
-                        $propXml = $zip->getFromName('prop.xml');
-                        $csvData = $zip->getFromName('database.csv');
+
+                        $entries = [];
+                        for ($e = 0; $e < $zip->numFiles; $e++) {
+                            $entries[] = (string) $zip->getNameIndex($e);
+                        }
+                        sort($entries);
+
+                        $expectedInnerLbx = "ptouch-tjkt-{$expect['resolved']}.lbx";
+                        $expectedEntries = ['Database.csv', 'config.json', $expectedInnerLbx];
+                        sort($expectedEntries);
+                        $this->assertSame($expectedEntries, $entries, "Entri root .lbxs {$presetKey} tidak sesuai schema");
+
+                        $configJson = (string) $zip->getFromName('config.json');
+                        $csvData = (string) $zip->getFromName('Database.csv');
+                        $innerLbxBytes = (string) $zip->getFromName($expectedInnerLbx);
                         $zip->close();
 
-                        $this->assertIsString($labelXml);
-                        $this->assertIsString($propXml);
-                        $this->assertIsString($csvData);
-                        $this->assertStringContainsString('P-touch Editor 6.7.1.0 Windows', $labelXml);
+                        // 1. config.json valid tanpa BOM
+                        $this->assertFalse(str_starts_with($configJson, "\xEF\xBB\xBF"));
+                        $config = json_decode($configJson, true, 512, JSON_THROW_ON_ERROR);
+                        $this->assertSame('1.0', $config['Version'] ?? null);
+                        $this->assertSame($expectedInnerLbx, $config['CurrentLbx'] ?? null);
+                        $this->assertSame('Database.csv', $config['CurrentCsv'] ?? null);
+
+                        // 2. Database.csv tanpa BOM, tanpa header, double-quoted, CRLF
+                        $this->assertFalse(str_starts_with($csvData, "\xEF\xBB\xBF"));
+                        $this->assertStringContainsString("\r\n", $csvData);
+                        $csvLines = array_values(array_filter(explode("\r\n", $csvData), fn (string $l): bool => $l !== ''));
+                        $this->assertCount(2, $csvLines);
+                        $this->assertStringContainsString('"TJKT-IOT-8801"', $csvData);
+                        $this->assertStringContainsString('"TJKT-IOT-8802"', $csvData);
+                        $this->assertStringContainsString('"'.$expect['display1'].'"', $csvData);
+                        $this->assertStringNotContainsString('Box Sensor', $csvData);
+
+                        // 3. Inner .lbx hanya berisi label.xml + prop.xml (UTF-8 tanpa BOM)
+                        file_put_contents($tmpInnerLbx, $innerLbxBytes);
+                        $innerZip = new \ZipArchive;
+                        $this->assertTrue($innerZip->open($tmpInnerLbx) === true);
+                        $innerEntries = [];
+                        for ($e = 0; $e < $innerZip->numFiles; $e++) {
+                            $innerEntries[] = (string) $innerZip->getNameIndex($e);
+                        }
+                        sort($innerEntries);
+                        $this->assertSame(['label.xml', 'prop.xml'], $innerEntries);
+
+                        $labelXml = (string) $innerZip->getFromName('label.xml');
+                        $propXml = (string) $innerZip->getFromName('prop.xml');
+                        $innerZip->close();
+
+                        $this->assertSame('<?xml ', substr($labelXml, 0, 6), "label.xml {$presetKey} harus UTF-8 tanpa BOM");
+                        $this->assertSame('<?xml ', substr($propXml, 0, 6), "prop.xml {$presetKey} harus UTF-8 tanpa BOM");
+                        $this->assertStringContainsString('version="1.11"', $labelXml);
+                        $this->assertStringContainsString('P-touch Editor 6.13.0.0 Windows', $labelXml);
+                        $this->assertStringContainsString('printerID="26672"', $labelXml);
+                        $this->assertStringContainsString('printerName="Brother PT-P750W"', $labelXml);
                         $this->assertStringContainsString('format="'.$expect['format'].'"', $labelXml);
                         $this->assertStringContainsString('width="'.$expect['width'].'"', $labelXml);
                         $this->assertStringContainsString('height="'.$expect['height'].'"', $labelXml);
-                        $this->assertStringContainsString('<database:database', $labelXml);
-                        $this->assertStringContainsString('fileName="database.csv"', $labelXml);
+                        $this->assertStringContainsString('containsFieldName="false"', $labelXml);
+                        $this->assertStringContainsString('databasePath="Database.csv"', $labelXml);
+                        $this->assertStringContainsString('<database:dbMergeFieldStyles>', $labelXml);
+                        $this->assertStringContainsString('<database:dbTables>', $labelXml);
                         $this->assertStringContainsString('dbMergeFieldStyleName="'.$expect['field'].'"', $labelXml);
-                        $this->assertStringContainsString('linkStatus="CONNECTED"', $labelXml);
+                        $this->assertStringContainsString('dbRecordOffset="0"', $labelXml);
                         $this->assertStringNotContainsString('Box Sensor 1', $labelXml);
 
-                        // Pastikan template tunggal hanya memuat data record contoh pertama, sedangkan semua unit ada di database.csv
-                        $this->assertStringStartsWith("\xEF\xBB\xBF", $csvData);
-                        $this->assertStringContainsString('QR_CODE,SHORT_CODE,HEADER,NAMA_ALAT,META_INFO', $csvData);
-                        $this->assertStringContainsString('TJKT-IOT-8801', $csvData);
-                        $this->assertStringContainsString('TJKT-IOT-8802', $csvData);
-                        $this->assertStringContainsString("'=FormulaInject Test Sensor", $csvData);
-                        $this->assertStringNotContainsString('Box Sensor 1', $csvData);
-
+                        // 4. Validasi ketat XML, charLen, unik objectID, style fields, & batas area cetak
                         $dom = new \DOMDocument;
                         $this->assertTrue($dom->loadXML($labelXml), "label.xml .lbxs {$presetKey} tidak valid XML");
                         $xpath = new \DOMXPath($dom);
                         $xpath->registerNamespace('pt', \App\Services\PtouchLbxService::NS_PT);
                         $xpath->registerNamespace('text', \App\Services\PtouchLbxService::NS_TEXT);
+                        $xpath->registerNamespace('database', \App\Services\PtouchLbxService::NS_DATABASE);
+
+                        $declaredFields = [];
+                        foreach ($xpath->query('//database:dbMergeFieldStyle/@name') as $attr) {
+                            $declaredFields[$attr->nodeValue] = true;
+                        }
+
+                        $seenObjectIds = [];
+                        foreach ($xpath->query('//pt:expanded') as $expNode) {
+                            $oid = $expNode->attributes?->getNamedItem('objectID')?->nodeValue;
+                            if ($oid !== null) {
+                                $this->assertArrayNotHasKey($oid, $seenObjectIds, "Duplikat objectID {$oid} pada {$presetKey}");
+                                $seenObjectIds[$oid] = true;
+                            }
+
+                            $mergeStyle = $expNode->attributes?->getNamedItem('dbMergeFieldStyleName')?->nodeValue;
+                            if ($mergeStyle !== null && $mergeStyle !== '') {
+                                $this->assertArrayHasKey($mergeStyle, $declaredFields, "dbMergeFieldStyleName {$mergeStyle} tidak terdaftar di dbMergeFieldStyles");
+                            }
+                        }
+
+                        foreach ($xpath->query('//pt:objectStyle') as $os) {
+                            $x = (float) rtrim((string) $os->attributes?->getNamedItem('x')?->nodeValue, 'pt');
+                            $y = (float) rtrim((string) $os->attributes?->getNamedItem('y')?->nodeValue, 'pt');
+                            $w = (float) rtrim((string) $os->attributes?->getNamedItem('width')?->nodeValue, 'pt');
+                            $h = (float) rtrim((string) $os->attributes?->getNamedItem('height')?->nodeValue, 'pt');
+                            $this->assertGreaterThanOrEqual(5.59, $x, "X < 5.6 pada {$presetKey}");
+                            $this->assertLessThanOrEqual($expect['paperH'] - 5.59, $x + $w, "X+W melampaui batas cetak pada {$presetKey}");
+                            $this->assertGreaterThanOrEqual($expect['marginY'] - 0.01, $y, "Y < margin pada {$presetKey}");
+                            $this->assertLessThanOrEqual($expect['paperW'] - $expect['marginY'] + 0.01, $y + $h, "Y+H melampaui batas cetak pada {$presetKey}");
+                        }
+
                         foreach ($xpath->query('//text:text') as $textNode) {
                             $dataText = $xpath->query('./pt:data', $textNode)->item(0)?->textContent ?? '';
                             $charLen = (int) ($xpath->query('./text:stringItem', $textNode)->item(0)?->attributes?->getNamedItem('charLen')?->nodeValue ?? -1);
@@ -382,25 +459,34 @@ class Phase25PrintAndCatalogTest extends TestCase
                         $this->assertTrue($propDom->loadXML($propXml), "prop.xml .lbxs {$presetKey} tidak valid XML");
                     } finally {
                         @unlink($tmpLbxs);
+                        @unlink($tmpInnerLbx);
                     }
                 }
 
-                // Opsi show_location=1 menampilkan lokasi/rak di label.xml & database.csv .lbxs
+                // Opsi show_location=1 menampilkan lokasi/rak di inner label.xml & Database.csv .lbxs
                 $lbxsLocRes = $this->get('/print-qr/export-ptouch-lbxs?ids='.$unit->id.','.$unit2->id.'&preset=medium_24&show_location=1');
                 $lbxsLocRes->assertOk();
                 $tmpLbxsLoc = tempnam(sys_get_temp_dir(), 'ptouch_lbxs_loc_').'.lbxs';
+                $tmpInnerLoc = tempnam(sys_get_temp_dir(), 'ptouch_lbxs_loc_in_').'.lbx';
                 file_put_contents($tmpLbxsLoc, $lbxsLocRes->getContent());
                 try {
                     $zip = new \ZipArchive;
                     $zip->open($tmpLbxsLoc);
-                    $labelXmlLoc = (string) $zip->getFromName('label.xml');
-                    $csvLoc = (string) $zip->getFromName('database.csv');
+                    $csvLoc = (string) $zip->getFromName('Database.csv');
+                    file_put_contents($tmpInnerLoc, (string) $zip->getFromName('ptouch-tjkt-medium_24.lbx'));
                     $zip->close();
+
+                    $innerZipLoc = new \ZipArchive;
+                    $innerZipLoc->open($tmpInnerLoc);
+                    $labelXmlLoc = (string) $innerZipLoc->getFromName('label.xml');
+                    $innerZipLoc->close();
+
                     $this->assertTrue(str_contains($labelXmlLoc, 'Box Sensor 1') || str_contains($labelXmlLoc, 'Box Sensor 2'));
                     $this->assertStringContainsString('Box Sensor 1', $csvLoc);
                     $this->assertStringContainsString('Box Sensor 2', $csvLoc);
                 } finally {
                     @unlink($tmpLbxsLoc);
+                    @unlink($tmpInnerLoc);
                 }
 
                 // 6g. Paket ZIP (.lbx 1 stiker + data .xlsx + CARA-CETAK.txt) — Opsi A

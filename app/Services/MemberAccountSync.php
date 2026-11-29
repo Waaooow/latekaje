@@ -11,7 +11,17 @@ use Illuminate\Support\Str;
 
 class MemberAccountSync
 {
+    public const DEFAULT_EMAIL_DOMAIN = 'smkw9jepara.sch.id';
+
     private static bool $syncing = false;
+
+    public static function defaultEmailForCode(?string $code, ?int $fallbackId = null): string
+    {
+        $clean = strtolower(preg_replace('/[^a-zA-Z0-9._-]/', '', trim((string) $code)) ?? '');
+        $local = $clean !== '' ? $clean : ('user'.($fallbackId ?? random_int(1000, 9999)));
+
+        return $local.'@'.self::DEFAULT_EMAIL_DOMAIN;
+    }
 
     public static function isSyncing(): bool
     {
@@ -98,7 +108,7 @@ class MemberAccountSync
      */
     public static function syncFromUser(User $user, array $profile = []): ?Member
     {
-        if (! $user->isBorrower()) {
+        if (! in_array($user->role, ['users', 'assistant'], true)) {
             return null;
         }
 
@@ -317,9 +327,9 @@ class MemberAccountSync
             }
 
             $baseLocal = $code ? strtolower(preg_replace('/[^a-zA-Z0-9._-]/', '', $code)) : 'member'.$member->id;
-            $email = $baseLocal.'@member.latekaje';
+            $email = $baseLocal.'@'.self::DEFAULT_EMAIL_DOMAIN;
             if (User::where('email', $email)->exists()) {
-                $email = $baseLocal.'-'.$member->id.'@member.latekaje';
+                $email = $baseLocal.'-'.$member->id.'@'.self::DEFAULT_EMAIL_DOMAIN;
             }
 
             return User::create([

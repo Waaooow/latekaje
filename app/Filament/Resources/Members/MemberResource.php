@@ -37,6 +37,9 @@ class MemberResource extends Resource
 {
     protected static ?string $model = Member::class;
 
+    /** Disembunyikan dari sidebar: manajemen semua akun & anggota kini terpadu 1 pintu di Akun & Pengguna (UserResource). */
+    protected static bool $shouldRegisterNavigation = false;
+
     public static function getNavigationLabel(): string
     {
         return __('members.model_label');

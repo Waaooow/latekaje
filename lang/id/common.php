@@ -25,7 +25,7 @@ return [
     'nav_units' => 'Data Unit/QR',
     'nav_assets' => 'Aset',
     'nav_loans' => 'Peminjaman',
-    'nav_users' => 'Kelola User',
+    'nav_users' => 'Akun & Pengguna',
     'nav_locations' => 'Lokasi',
     'nav_classes' => 'Kelas',
     'nav_students' => 'Siswa',

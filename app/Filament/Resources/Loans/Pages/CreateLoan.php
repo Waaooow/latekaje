@@ -252,6 +252,29 @@ class CreateLoan extends Page
         $this->borrowerCode = '';
     }
 
+    public function borrowForSelf(): void
+    {
+        $user = auth()->user();
+        if (! $user || ! $this->canSelectAnyMember) {
+            return;
+        }
+
+        $member = $user->resolvedMember();
+        $this->memberId = $member?->id;
+        $this->borrowerName = (string) ($member?->name ?? $user->name);
+        $this->borrowerCode = (string) ($member?->code ?? $user->code ?? '');
+
+        if (filled($member?->group)) {
+            $this->group = (string) $member->group;
+        } elseif ($user->isKkk()) {
+            $this->group = MemberAccountSync::defaultGroupForType(Member::TYPE_TEACHER);
+        } elseif ($user->isToolman()) {
+            $this->group = MemberAccountSync::defaultGroupForType(Member::TYPE_EMPLOYEE);
+        } elseif ($this->group === '') {
+            $this->group = MemberAccountSync::defaultGroupForType(Member::TYPE_TEACHER);
+        }
+    }
+
     public function scanCode(?string $overrideCode = null): void
     {
         $code = trim((string) ($overrideCode ?? $this->scanInput));

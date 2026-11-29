@@ -1,8 +1,8 @@
 <?php
 
 return [
-    'model_label' => 'Pengguna',
-    'model_plural' => 'Pengguna',
+    'model_label' => 'Akun & Pengguna',
+    'model_plural' => 'Akun & Pengguna',
 
     // Form
     'section_account' => 'Akun Login & Peran',
@@ -45,7 +45,7 @@ return [
     'deactivated_title' => 'Akun dinonaktifkan + sesi ditendang',
 
     // Pages
-    'create_action' => 'Tambah Pengguna',
+    'create_action' => 'Tambah Akun',
 
     // Abilities
     'ability_view_any' => 'Buka Kelola User',

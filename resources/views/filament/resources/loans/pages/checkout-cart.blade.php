@@ -238,10 +238,18 @@
                         @endif
                     </div>
                 @else
-                    <div style="margin-bottom: 0.75rem;" x-show="lastBorrower">
+                    <div style="display:flex;flex-wrap:wrap;gap:0.45rem;margin-bottom:0.75rem;">
                         <button
                             type="button"
                             class="lk-chip-btn"
+                            wire:click="borrowForSelf"
+                        >
+                            🙋 Pinjam Atas Nama Saya ({{ auth()->user()?->name }})
+                        </button>
+                        <button
+                            type="button"
+                            class="lk-chip-btn"
+                            x-show="lastBorrower"
                             @click="$wire.applyLastBorrower(lastBorrower.nama, lastBorrower.kelas)"
                         >
                             Pakai lagi: <span x-text="lastBorrower ? (lastBorrower.nama + ' — ' + lastBorrower.kelas) : ''"></span>

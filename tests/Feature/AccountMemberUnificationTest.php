@@ -199,14 +199,16 @@ class AccountMemberUnificationTest extends TestCase
     {
         $superadmin = User::where('role', 'superadmin')->firstOrFail();
 
+        User::where('email', 'like', 'sort-%@latekaje.test')->delete();
+
         $created = collect([
-            User::create(['name' => 'Sort User 10010', 'email' => 'sort-u-10010@latekaje.test', 'code' => '10010', 'password' => 'secret1234', 'role' => 'users', 'is_active' => true, 'must_change_password' => false]),
-            User::create(['name' => 'Sort User 900', 'email' => 'sort-u-900@latekaje.test', 'code' => '900', 'password' => 'secret1234', 'role' => 'users', 'is_active' => true, 'must_change_password' => false]),
-            User::create(['name' => 'Sort User 1002', 'email' => 'sort-u-1002@latekaje.test', 'code' => '1002', 'password' => 'secret1234', 'role' => 'users', 'is_active' => true, 'must_change_password' => false]),
+            User::create(['name' => 'Sort User 10010', 'email' => 'sort-u-10010@latekaje.test', 'code' => '910010', 'password' => 'secret1234', 'role' => 'users', 'is_active' => true, 'must_change_password' => false]),
+            User::create(['name' => 'Sort User 900', 'email' => 'sort-u-900@latekaje.test', 'code' => '90900', 'password' => 'secret1234', 'role' => 'users', 'is_active' => true, 'must_change_password' => false]),
+            User::create(['name' => 'Sort User 1002', 'email' => 'sort-u-1002@latekaje.test', 'code' => '91002', 'password' => 'secret1234', 'role' => 'users', 'is_active' => true, 'must_change_password' => false]),
             User::create(['name' => 'Sort User NoCode', 'email' => 'sort-u-nocode@latekaje.test', 'code' => null, 'password' => 'secret1234', 'role' => 'users', 'is_active' => true, 'must_change_password' => false]),
-            User::create(['name' => 'Sort Assistant', 'email' => 'sort-asst@latekaje.test', 'code' => '3001', 'password' => 'secret1234', 'role' => 'assistant', 'is_active' => true, 'must_change_password' => false]),
-            User::create(['name' => 'Sort Staff', 'email' => 'sort-staff@latekaje.test', 'code' => '2001', 'password' => 'secret1234', 'role' => 'staff', 'is_active' => true, 'must_change_password' => false]),
-            User::create(['name' => 'Sort KKK', 'email' => 'sort-kkk@latekaje.test', 'code' => '1001', 'password' => 'secret1234', 'role' => 'admin', 'is_active' => true, 'must_change_password' => false]),
+            User::create(['name' => 'Sort Assistant', 'email' => 'sort-asst@latekaje.test', 'code' => '93001', 'password' => 'secret1234', 'role' => 'assistant', 'is_active' => true, 'must_change_password' => false]),
+            User::create(['name' => 'Sort Staff', 'email' => 'sort-staff@latekaje.test', 'code' => '92001', 'password' => 'secret1234', 'role' => 'staff', 'is_active' => true, 'must_change_password' => false]),
+            User::create(['name' => 'Sort KKK', 'email' => 'sort-kkk@latekaje.test', 'code' => '91001', 'password' => 'secret1234', 'role' => 'admin', 'is_active' => true, 'must_change_password' => false]),
         ]);
 
         try {

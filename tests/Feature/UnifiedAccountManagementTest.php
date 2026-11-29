@@ -213,11 +213,21 @@ class UnifiedAccountManagementTest extends TestCase
                 ->assertSet('borrowerCode', 'KAR202001')
                 ->assertSet('group', 'KARYAWAN');
 
-            // Halaman Tentang Aplikasi v4 rinci: pengelola melihat detail runtime, peminjam tidak melihat PHP Runtime
+            // Halaman Tentang Aplikasi v4 menyesuaikan hak akses & panduan tiap peran
             $this->get('/admin/about-app')
                 ->assertOk()
-                ->assertSee('Modul & Kemampuan Utama v4', false)
-                ->assertSee('PHP Runtime');
+                ->assertSee('Fitur & Menu Sesuai Hak Akses Anda', false)
+                ->assertSee('Rotasi Admin Prakerin')
+                ->assertSee('PHP Runtime')
+                ->assertDontSee('ACL kustom');
+
+            $this->flushSession();
+            $this->actingAs($kkk)
+                ->get('/admin/about-app')
+                ->assertOk()
+                ->assertSee('Sumber Anggaran & Barang Masuk')
+                ->assertSee('Delegasi Toolman & Mode Ketat')
+                ->assertDontSee('ACL kustom');
 
             $borrower = User::where('role', 'users')->where('is_active', true)->where('must_change_password', false)->first();
             if ($borrower) {
@@ -225,8 +235,11 @@ class UnifiedAccountManagementTest extends TestCase
                 $this->actingAs($borrower)
                     ->get('/admin/about-app')
                     ->assertOk()
-                    ->assertSee('Panduan Singkat Penggunaan')
-                    ->assertDontSee('PHP Runtime');
+                    ->assertSee('Pinjam Alat Mandiri via Kamera HP')
+                    ->assertSee('Tata Tertib Peminjaman TJKT')
+                    ->assertDontSee('PHP Runtime')
+                    ->assertDontSee('Sumber Anggaran & Barang Masuk')
+                    ->assertDontSee('Rotasi Admin Prakerin');
             }
         } finally {
             $kkk->delete();

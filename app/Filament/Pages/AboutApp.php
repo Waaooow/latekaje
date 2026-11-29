@@ -94,7 +94,7 @@ class AboutApp extends Page
                 [
                     'num' => '03',
                     'title' => 'Cetak Stiker QR Multi-Printer',
-                    'desc' => '5 preset monokrom (#000000) untuk Brother PT-P750W (12mm & 24mm) + cetak kertas A4/F4/A3 dengan Offset Slot, Export P-touch (.lbx) & Excel (.xlsx), & pelacakan status cetak.',
+                    'desc' => '5 preset monokrom (#000000) untuk Brother PT-P750W (12mm & 24mm) + cetak kertas A4/F4/A3 dengan Offset Slot, Export P-touch 6 (.lbxs) & Excel (.xlsx), & pelacakan status cetak.',
                 ],
                 [
                     'num' => '04',
@@ -126,7 +126,7 @@ class AboutApp extends Page
                 [
                     'num' => '03',
                     'title' => 'Cetak Stiker QR PT-P750W & A4/F4/A3',
-                    'desc' => '5 preset monokrom resmi INVENTARIS TJKT untuk pita 12mm/24mm maupun kertas biasa/stiker A4/F4/A3, Offset Slot, Export P-touch (.lbx) & Excel (.xlsx), & opsi lokasi.',
+                    'desc' => '5 preset monokrom resmi INVENTARIS TJKT untuk pita 12mm/24mm maupun kertas biasa/stiker A4/F4/A3, Offset Slot, Export P-touch 6 (.lbxs) & Excel (.xlsx), & opsi lokasi.',
                 ],
                 [
                     'num' => '04',
@@ -163,7 +163,7 @@ class AboutApp extends Page
                 [
                     'num' => '04',
                     'title' => 'Cetak Stiker QR Multi-Printer',
-                    'desc' => 'Cetak label QR Unit, Wadah Massal, & Kit pada Brother PT-P750W (12mm/24mm) maupun kertas A4/F4/A3, Export P-touch (.lbx) & Excel (.xlsx), & tandai status Sudah Dicetak.',
+                    'desc' => 'Cetak label QR Unit, Wadah Massal, & Kit pada Brother PT-P750W (12mm/24mm) maupun kertas A4/F4/A3, Export P-touch 6 (.lbxs) & Excel (.xlsx), & tandai status Sudah Dicetak.',
                 ],
                 [
                     'num' => '05',

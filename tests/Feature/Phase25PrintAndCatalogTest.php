@@ -210,10 +210,10 @@ class Phase25PrintAndCatalogTest extends TestCase
                 @unlink($tmpXlsx);
             }
 
-            // 6b. Uji UI toolbar Opsi 2: tombol utama P-touch Editor (.lbx) + Excel Cadangan (.xlsx), tanpa tombol CSV
+            // 6b. Uji UI toolbar Opsi 2: tombol utama P-touch 6 (.lbxs) + Excel Cadangan (.xlsx), tanpa tombol CSV
             $this->get('/print-qr?ids='.$unit->id.'&preset=medium_24')
                 ->assertOk()
-                ->assertSee('P-touch Editor (.lbx)')
+                ->assertSee('P-touch 6 (.lbxs)')
                 ->assertSee('Excel Cadangan (.xlsx)')
                 ->assertDontSee('CSV P-touch (.csv)');
 
@@ -313,7 +313,100 @@ class Phase25PrintAndCatalogTest extends TestCase
                 @unlink($tmpBundle);
             }
 
-            // 7. Borrower (users) wajib ditolak 403 untuk Export CSV, Excel, & LBX P-touch
+            // 6f. Prototipe Export Native Brother P-touch Editor 6 (.lbxs: 1 Template Tunggal + database.csv tertanam)
+            $unit2 = AssetItem::create([
+                'asset_id' => $sensorAsset->id,
+                'nomor_seri_atau_qr' => 'TJKT-IOT-8802',
+                'serial_number_pabrik' => 'SN-IOT-8802',
+                'kondisi' => 'baik',
+                'status' => AssetItem::STATUS_AVAILABLE,
+                'location_id' => $gudang->id,
+                'storage_spot' => 'Box Sensor 2',
+            ]);
+            try {
+                foreach ([
+                    'micro_12x12' => ['format' => '259', 'width' => '33.6pt', 'height' => '45.2pt', 'field' => 'SHORT_CODE'],
+                    'mini_12' => ['format' => '259', 'width' => '33.6pt', 'height' => '124.6pt', 'field' => 'QR_CODE'],
+                    'flag_12' => ['format' => '259', 'width' => '33.6pt', 'height' => '215.3pt', 'field' => 'QR_CODE'],
+                    'medium_24' => ['format' => '261', 'width' => '68pt', 'height' => '167.1pt', 'field' => 'QR_CODE'],
+                    'detail_a4' => ['format' => '261', 'width' => '68pt', 'height' => '167.1pt', 'field' => 'QR_CODE'],
+                ] as $presetKey => $expect) {
+                    $lbxsRes = $this->get('/print-qr/export-ptouch-lbxs?ids='.$unit->id.','.$unit2->id.'&preset='.$presetKey.'&show_location=0');
+                    $lbxsRes->assertOk();
+                    $lbxsRes->assertHeader('X-Content-Type-Options', 'nosniff');
+                    $this->assertStringContainsString('.lbxs', (string) $lbxsRes->headers->get('Content-Disposition'));
+
+                    $tmpLbxs = tempnam(sys_get_temp_dir(), 'ptouch_lbxs_test_').'.lbxs';
+                    file_put_contents($tmpLbxs, $lbxsRes->getContent());
+                    try {
+                        $zip = new \ZipArchive;
+                        $this->assertTrue($zip->open($tmpLbxs) === true, "Arsip .lbxs {$presetKey} gagal dibuka");
+                        $labelXml = $zip->getFromName('label.xml');
+                        $propXml = $zip->getFromName('prop.xml');
+                        $csvData = $zip->getFromName('database.csv');
+                        $zip->close();
+
+                        $this->assertIsString($labelXml);
+                        $this->assertIsString($propXml);
+                        $this->assertIsString($csvData);
+                        $this->assertStringContainsString('P-touch Editor 6.7.1.0 Windows', $labelXml);
+                        $this->assertStringContainsString('format="'.$expect['format'].'"', $labelXml);
+                        $this->assertStringContainsString('width="'.$expect['width'].'"', $labelXml);
+                        $this->assertStringContainsString('height="'.$expect['height'].'"', $labelXml);
+                        $this->assertStringContainsString('<database:database', $labelXml);
+                        $this->assertStringContainsString('fileName="database.csv"', $labelXml);
+                        $this->assertStringContainsString('dbMergeFieldStyleName="'.$expect['field'].'"', $labelXml);
+                        $this->assertStringContainsString('linkStatus="CONNECTED"', $labelXml);
+                        $this->assertStringNotContainsString('Box Sensor 1', $labelXml);
+
+                        // Pastikan template tunggal hanya memuat data record contoh pertama, sedangkan semua unit ada di database.csv
+                        $this->assertStringStartsWith("\xEF\xBB\xBF", $csvData);
+                        $this->assertStringContainsString('QR_CODE,SHORT_CODE,HEADER,NAMA_ALAT,META_INFO', $csvData);
+                        $this->assertStringContainsString('TJKT-IOT-8801', $csvData);
+                        $this->assertStringContainsString('TJKT-IOT-8802', $csvData);
+                        $this->assertStringContainsString("'=FormulaInject Test Sensor", $csvData);
+                        $this->assertStringNotContainsString('Box Sensor 1', $csvData);
+
+                        $dom = new \DOMDocument;
+                        $this->assertTrue($dom->loadXML($labelXml), "label.xml .lbxs {$presetKey} tidak valid XML");
+                        $xpath = new \DOMXPath($dom);
+                        $xpath->registerNamespace('pt', \App\Services\PtouchLbxService::NS_PT);
+                        $xpath->registerNamespace('text', \App\Services\PtouchLbxService::NS_TEXT);
+                        foreach ($xpath->query('//text:text') as $textNode) {
+                            $dataText = $xpath->query('./pt:data', $textNode)->item(0)?->textContent ?? '';
+                            $charLen = (int) ($xpath->query('./text:stringItem', $textNode)->item(0)?->attributes?->getNamedItem('charLen')?->nodeValue ?? -1);
+                            $this->assertSame(mb_strlen($dataText, 'UTF-8'), $charLen, "charLen mismatch pada .lbxs {$presetKey}: {$dataText}");
+                        }
+
+                        $propDom = new \DOMDocument;
+                        $this->assertTrue($propDom->loadXML($propXml), "prop.xml .lbxs {$presetKey} tidak valid XML");
+                    } finally {
+                        @unlink($tmpLbxs);
+                    }
+                }
+
+                // Opsi show_location=1 menampilkan lokasi/rak di label.xml & database.csv .lbxs
+                $lbxsLocRes = $this->get('/print-qr/export-ptouch-lbxs?ids='.$unit->id.','.$unit2->id.'&preset=medium_24&show_location=1');
+                $lbxsLocRes->assertOk();
+                $tmpLbxsLoc = tempnam(sys_get_temp_dir(), 'ptouch_lbxs_loc_').'.lbxs';
+                file_put_contents($tmpLbxsLoc, $lbxsLocRes->getContent());
+                try {
+                    $zip = new \ZipArchive;
+                    $zip->open($tmpLbxsLoc);
+                    $labelXmlLoc = (string) $zip->getFromName('label.xml');
+                    $csvLoc = (string) $zip->getFromName('database.csv');
+                    $zip->close();
+                    $this->assertTrue(str_contains($labelXmlLoc, 'Box Sensor 1') || str_contains($labelXmlLoc, 'Box Sensor 2'));
+                    $this->assertStringContainsString('Box Sensor 1', $csvLoc);
+                    $this->assertStringContainsString('Box Sensor 2', $csvLoc);
+                } finally {
+                    @unlink($tmpLbxsLoc);
+                }
+            } finally {
+                $unit2->delete();
+            }
+
+            // 7. Borrower (users) wajib ditolak 403 untuk Export CSV, Excel, LBX, & LBXS P-touch
             $this->flushSession();
             $this->actingAs($borrower)
                 ->get('/print-qr/export-ptouch?ids=all')
@@ -323,6 +416,9 @@ class Phase25PrintAndCatalogTest extends TestCase
                 ->assertForbidden();
             $this->actingAs($borrower)
                 ->get('/print-qr/export-ptouch-lbx?ids=all')
+                ->assertForbidden();
+            $this->actingAs($borrower)
+                ->get('/print-qr/export-ptouch-lbxs?ids=all')
                 ->assertForbidden();
         } finally {
             ActivityLog::whereIn('action', ['qr.printed', 'qr.ptouch_exported'])

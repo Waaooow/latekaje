@@ -210,13 +210,119 @@ class Phase25PrintAndCatalogTest extends TestCase
                 @unlink($tmpXlsx);
             }
 
-            // 7. Borrower (users) wajib ditolak 403 untuk Export CSV & Excel P-touch
+            // 6b. Uji UI toolbar Opsi 2: tombol utama P-touch Editor (.lbx) + Excel Cadangan (.xlsx), tanpa tombol CSV
+            $this->get('/print-qr?ids='.$unit->id.'&preset=medium_24')
+                ->assertOk()
+                ->assertSee('P-touch Editor (.lbx)')
+                ->assertSee('Excel Cadangan (.xlsx)')
+                ->assertDontSee('CSV P-touch (.csv)');
+
+            // 6c. Uji Export Native Brother P-touch Editor 6 (.lbx) untuk seluruh preset thermal & fallback detail_a4
+            foreach ([
+                'micro_12x12' => ['format' => '259', 'width' => '33.6pt', 'expectedText' => 'IOT-8801'],
+                'mini_12' => ['format' => '259', 'width' => '33.6pt', 'expectedText' => 'TJKT-IOT-8801'],
+                'flag_12' => ['format' => '259', 'width' => '33.6pt', 'expectedText' => 'LIPAT DI KABEL'],
+                'medium_24' => ['format' => '261', 'width' => '68pt', 'expectedText' => 'INVENTARIS TJKT'],
+                'detail_a4' => ['format' => '261', 'width' => '68pt', 'expectedText' => 'INVENTARIS TJKT'],
+            ] as $presetKey => $expect) {
+                $lbxRes = $this->get('/print-qr/export-ptouch-lbx?ids='.$unit->id.'&preset='.$presetKey.'&show_location=0');
+                $lbxRes->assertOk();
+                $lbxRes->assertHeader('X-Content-Type-Options', 'nosniff');
+                $this->assertStringContainsString('.lbx', (string) $lbxRes->headers->get('Content-Disposition'));
+
+                $tmpLbx = tempnam(sys_get_temp_dir(), 'ptouch_lbx_test_').'.lbx';
+                file_put_contents($tmpLbx, $lbxRes->getContent());
+                try {
+                    $zip = new \ZipArchive;
+                    $this->assertTrue($zip->open($tmpLbx) === true, "Arsip .lbx {$presetKey} gagal dibuka");
+                    $labelXml = $zip->getFromName('label.xml');
+                    $propXml = $zip->getFromName('prop.xml');
+                    $zip->close();
+
+                    $this->assertIsString($labelXml);
+                    $this->assertIsString($propXml);
+                    $this->assertStringContainsString('P-touch Editor 6.7.1.0 Windows', $labelXml);
+                    $this->assertStringContainsString('P-touch Editor 6.7.1.0 Windows', $propXml);
+                    $this->assertStringContainsString('format="'.$expect['format'].'"', $labelXml);
+                    $this->assertStringContainsString('width="'.$expect['width'].'"', $labelXml);
+                    $this->assertStringContainsString('protocol="QRCODE"', $labelXml);
+                    $this->assertStringContainsString('TJKT-IOT-8801', $labelXml);
+                    $this->assertStringContainsString($expect['expectedText'], $labelXml);
+                    $this->assertStringNotContainsString('Box Sensor 1', $labelXml);
+
+                    // Validasi XML well-formed + konsistensi charLen pada seluruh text:stringItem
+                    $dom = new \DOMDocument;
+                    $this->assertTrue($dom->loadXML($labelXml), "label.xml {$presetKey} tidak valid XML");
+                    $xpath = new \DOMXPath($dom);
+                    $xpath->registerNamespace('pt', \App\Services\PtouchLbxService::NS_PT);
+                    $xpath->registerNamespace('text', \App\Services\PtouchLbxService::NS_TEXT);
+                    foreach ($xpath->query('//text:text') as $textNode) {
+                        $dataText = $xpath->query('./pt:data', $textNode)->item(0)?->textContent ?? '';
+                        $charLen = (int) ($xpath->query('./text:stringItem', $textNode)->item(0)?->attributes?->getNamedItem('charLen')?->nodeValue ?? -1);
+                        $this->assertSame(mb_strlen($dataText, 'UTF-8'), $charLen, "charLen mismatch pada {$presetKey}: {$dataText}");
+                    }
+
+                    $propDom = new \DOMDocument;
+                    $this->assertTrue($propDom->loadXML($propXml), "prop.xml {$presetKey} tidak valid XML");
+                } finally {
+                    @unlink($tmpLbx);
+                }
+            }
+
+            // 6d. Opsi show_location=1 menampilkan lokasi/rak pada medium_24 .lbx
+            $lbxLocRes = $this->get('/print-qr/export-ptouch-lbx?ids='.$unit->id.'&preset=medium_24&show_location=1');
+            $lbxLocRes->assertOk();
+            $tmpLbxLoc = tempnam(sys_get_temp_dir(), 'ptouch_lbx_loc_').'.lbx';
+            file_put_contents($tmpLbxLoc, $lbxLocRes->getContent());
+            try {
+                $zip = new \ZipArchive;
+                $zip->open($tmpLbxLoc);
+                $labelXmlLoc = (string) $zip->getFromName('label.xml');
+                $zip->close();
+                $this->assertStringContainsString('Box Sensor 1', $labelXmlLoc);
+            } finally {
+                @unlink($tmpLbxLoc);
+            }
+
+            // 6e. Batch panjang (> 950mm) otomatis dipecah ke paket ZIP berisi beberapa .lbx valid
+            $manyLabels = collect(range(1, 20))->map(fn (int $i): array => [
+                'id' => $i,
+                'code' => 'TJKT-NET-'.str_pad((string) $i, 4, '0', STR_PAD_LEFT),
+                'name' => "Switch Uji {$i}",
+                'asset_code' => 'TJKT-NET-001',
+                'category_code' => 'NET',
+                'factory_sn' => '',
+                'meta' => 'Gudang TJKT · Rak 1',
+                'year' => '2026',
+                'is_critical' => false,
+            ]);
+            $pkg = app(\App\Services\PtouchLbxService::class)->buildDownloadPackage($manyLabels, 'medium_24', false);
+            $this->assertSame('zip', $pkg['extension']);
+            $this->assertSame(2, $pkg['parts']);
+
+            $tmpBundle = tempnam(sys_get_temp_dir(), 'ptouch_bundle_test_').'.zip';
+            file_put_contents($tmpBundle, $pkg['binary']);
+            try {
+                $bundleZip = new \ZipArchive;
+                $this->assertTrue($bundleZip->open($tmpBundle) === true);
+                $this->assertNotFalse($bundleZip->getFromName('01-ptouch-tjkt-medium_24.lbx'));
+                $this->assertNotFalse($bundleZip->getFromName('02-ptouch-tjkt-medium_24.lbx'));
+                $this->assertNotFalse($bundleZip->getFromName('CARA-CETAK.txt'));
+                $bundleZip->close();
+            } finally {
+                @unlink($tmpBundle);
+            }
+
+            // 7. Borrower (users) wajib ditolak 403 untuk Export CSV, Excel, & LBX P-touch
             $this->flushSession();
             $this->actingAs($borrower)
                 ->get('/print-qr/export-ptouch?ids=all')
                 ->assertForbidden();
             $this->actingAs($borrower)
                 ->get('/print-qr/export-ptouch-xlsx?ids=all')
+                ->assertForbidden();
+            $this->actingAs($borrower)
+                ->get('/print-qr/export-ptouch-lbx?ids=all')
                 ->assertForbidden();
         } finally {
             ActivityLog::whereIn('action', ['qr.printed', 'qr.ptouch_exported'])

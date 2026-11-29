@@ -7,8 +7,10 @@ use App\Models\BulkStock;
 use App\Models\Kit;
 use App\Models\Procurement;
 use App\Services\ActivityLogger;
+use App\Services\PtouchLbxService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -227,6 +229,49 @@ class PrintQrController extends Controller
             $spreadsheet->disconnectWorksheets();
         }, $filename, [
             'Content-Type' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    public function exportPtouchLbx(Request $request, PtouchLbxService $lbxService): Response
+    {
+        abort_unless(Gate::allows('print', AssetItem::class), 403);
+
+        $resolved = $this->resolveLabels($request);
+        /** @var Collection<int, array<string, mixed>> $labels */
+        $labels = $resolved['labels'];
+        abort_if($labels->isEmpty(), 404, 'Tidak ada label QR untuk diekspor.');
+
+        $requestedPreset = (string) $request->query('preset', 'auto');
+        $activePreset = $this->resolvePreset($requestedPreset, $labels);
+        $showLocation = $request->has('show_location')
+            ? $request->boolean('show_location')
+            : in_array($resolved['printType'], ['bulk', 'kit'], true);
+
+        $package = $lbxService->buildDownloadPackage($labels, $activePreset, $showLocation);
+
+        ActivityLogger::log(
+            'qr.ptouch_exported',
+            "Mengekspor file Brother P-touch Editor 6 (.{$package['extension']}) ({$labels->count()} label · {$package['preset']} — {$resolved['contextLabel']})",
+            $resolved['procurement'],
+            [
+                'type' => $resolved['printType'],
+                'format' => $package['extension'],
+                'preset' => $package['preset'],
+                'parts' => $package['parts'],
+                'show_location' => $showLocation,
+                'count' => $labels->count(),
+            ],
+        );
+
+        $stamp = now()->format('Ymd-His');
+        $suffix = $package['parts'] > 1 ? '-paket' : '';
+        $filename = "ptouch-tjkt-{$package['preset']}{$suffix}-{$stamp}.{$package['extension']}";
+
+        return response($package['binary'], 200, [
+            'Content-Type' => $package['mime'],
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+            'Cache-Control' => 'private, no-store',
             'X-Content-Type-Options' => 'nosniff',
         ]);
     }

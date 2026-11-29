@@ -30,7 +30,10 @@
 
         $labelIds = $labels->pluck('id')->values()->all();
         $unprintedInView = $labels->filter(fn (array $l) => empty($l['printed_at']))->count();
-        $ptouchCsvUrl = route('print.qr.export-ptouch', request()->query());
+        $ptouchLbxUrl = route('print.qr.export-ptouch-lbx', array_merge(request()->query(), [
+            'preset' => $activePreset,
+            'show_location' => $showLocation ? '1' : '0',
+        ]));
         $ptouchXlsxUrl = route('print.qr.export-ptouch-xlsx', request()->query());
     @endphp
     <style>
@@ -586,11 +589,11 @@
                 @endif
 
                 @if ($labels->isNotEmpty())
-                    <a href="{{ $ptouchXlsxUrl }}" class="btn btn-blue" title="Unduh Excel (.xlsx) siap Database Connect di Brother P-touch Editor (rekomendasi Windows)">
-                        ⬇ Excel P-touch (.xlsx)
+                    <a href="{{ $ptouchLbxUrl }}" class="btn btn-blue" title="Unduh file asli Brother P-touch Editor 6 (.lbx) siap buka & cetak langsung di PT-P750W">
+                        ⬇ P-touch Editor (.lbx)
                     </a>
-                    <a href="{{ $ptouchCsvUrl }}" class="btn btn-dark" title="Unduh CSV UTF-8 siap impor Brother P-touch Editor">
-                        ⬇ CSV P-touch (.csv)
+                    <a href="{{ $ptouchXlsxUrl }}" class="btn btn-dark" title="Cadangan Excel (.xlsx) untuk cetak massal 100+ label via Database Connect di P-touch Editor">
+                        ⬇ Excel Cadangan (.xlsx)
                     </a>
                     <button type="button" class="btn btn-primary" onclick="printAndMark()">
                         🖨️ {{ __('units.print_and_mark') }}
@@ -685,7 +688,7 @@
                 </div>
             @else
                 <div>
-                    <strong>Mode Pita Thermal ({{ $presetMeta['tape'] }}):</strong> {{ $presetMeta['paper_hint'] }}
+                    <strong>Mode Pita Thermal ({{ $presetMeta['tape'] }}):</strong> {{ $presetMeta['paper_hint'] }} — atau klik <strong>P-touch Editor (.lbx)</strong> untuk langsung membuka seluruh stiker dalam 1 strip hemat pita di <strong>Brother P-touch Editor 6</strong>.
                 </div>
             @endif
             <div>

@@ -38,12 +38,12 @@
 
             <div class="lk-scan-bar">
                 <input
+                    id="lk-lookup-scan-input"
                     type="text"
                     wire:model="codeInput"
                     wire:keydown.enter.prevent="lookupCode"
                     placeholder="Scan QR via USB Scanner atau ketik kode (cth: TJKT-NET-0001 / IOT-0014 / TJKT-KIT-0001) lalu Enter..."
                     autocomplete="off"
-                    autofocus
                     class="lk-input lk-input-lg"
                 />
                 <button type="button" wire:click="lookupCode" class="lk-btn lk-btn-primary">
@@ -53,11 +53,12 @@
 
             <div
                 class="lk-cam-box"
-                x-data="latekajeCartScanner('reader-scan-lookup', (code) => $wire.lookupCode(code))"
+                x-data="latekajeCartScanner('reader-scan-lookup', (code) => $wire.lookupCode(code), { inputId: 'lk-lookup-scan-input', autoStart: {{ $result ? 'false' : 'true' }} })"
+                x-init="init()"
             >
                 <div class="lk-cam-toolbar">
                     <button type="button" x-show="!running" @click="openCamera()" class="lk-btn">
-                        📷 Scan via Kamera HP
+                        📷 Buka Kamera Scan QR
                     </button>
                     <button type="button" x-show="running" @click="stop()" class="lk-btn lk-btn-danger-outline">
                         ⏹ Matikan Kamera

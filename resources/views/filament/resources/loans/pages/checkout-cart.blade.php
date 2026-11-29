@@ -25,8 +25,10 @@
                         osc.start();
                         setTimeout(() => { osc.stop(); ctx.close(); }, 95);
                     } catch (e) {}
-                    const el = document.getElementById('lk-cart-scan-input');
-                    if (el) setTimeout(() => el.focus(), 50);
+                    if (!window.latekajeIsMobileDevice || !window.latekajeIsMobileDevice()) {
+                        const el = document.getElementById('lk-cart-scan-input');
+                        if (el) setTimeout(() => el.focus(), 50);
+                    }
                 });
 
                 window.addEventListener('lk-save-last-borrower', (ev) => {
@@ -62,7 +64,6 @@
                         wire:keydown.enter.prevent="scanCode"
                         placeholder="Scan QR via USB Scanner atau ketik kode (cth: TJKT-NET-0001 / TJKT-KIT-0001) lalu Enter..."
                         autocomplete="off"
-                        autofocus
                         class="lk-input lk-input-lg"
                     />
                     <button type="button" wire:click="scanCode" class="lk-btn lk-btn-primary">
@@ -70,14 +71,15 @@
                     </button>
                 </div>
 
-                {{-- Kamera HP Mode Continuous Scan --}}
+                {{-- Kamera HP Otomatis (di PC default USB Scanner, kamera bisa dibuka manual) --}}
                 <div
                     class="lk-cam-box"
-                    x-data="latekajeCartScanner('reader-checkout-cart', (code) => $wire.scanCode(code))"
+                    x-data="latekajeCartScanner('reader-checkout-cart', (code) => $wire.scanCode(code), { inputId: 'lk-cart-scan-input' })"
+                    x-init="init()"
                 >
                     <div class="lk-cam-toolbar">
                         <button type="button" x-show="!running" @click="openCamera()" class="lk-btn">
-                            📷 Buka Kamera HP (Scan Beruntun)
+                            📷 Buka Kamera (Scan Beruntun)
                         </button>
                         <button type="button" x-show="running" @click="stop()" class="lk-btn lk-btn-danger-outline">
                             ⏹ Matikan Kamera

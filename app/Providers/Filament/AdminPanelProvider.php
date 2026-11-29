@@ -231,21 +231,66 @@ class AdminPanelProvider extends PanelProvider
                         };
                     }
 
-                    function latekajeCartScanner(readerId, onDetected) {
+                    function latekajeIsMobileDevice() {
+                        try {
+                            const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+                            const ua = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+                            return Boolean(coarse || ua);
+                        } catch (e) {
+                            return false;
+                        }
+                    }
+                    window.latekajeIsMobileDevice = latekajeIsMobileDevice;
+
+                    window.latekajeStopAllScanners = async function () {
+                        const active = (window.latekajeQr && window.latekajeQr._active) || {};
+                        const jobs = Object.keys(active).map((k) => {
+                            try {
+                                const inst = active[k];
+                                return inst && typeof inst.stop === 'function' ? inst.stop() : null;
+                            } catch (e) {
+                                return null;
+                            }
+                        });
+                        try { await Promise.all(jobs); } catch (e) {}
+                    };
+
+                    function latekajeCartScanner(readerId, onDetected, options) {
+                        const opts = options || {};
                         return {
                             scanner: null,
                             cameras: [],
                             cameraId: '',
                             running: false,
+                            isMobile: false,
                             status: '',
                             error: '',
                             lastCode: '',
                             lastAt: 0,
+                            observer: null,
                             _gen: 0,
+                            init() {
+                                this.isMobile = latekajeIsMobileDevice();
+                                this.watchRemoval();
+                                const autoStart = opts.autoStart !== false;
+                                if (this.isMobile && autoStart && window.isSecureContext) {
+                                    this.openCamera();
+                                } else if (!this.isMobile && opts.inputId) {
+                                    setTimeout(() => {
+                                        const el = document.getElementById(opts.inputId);
+                                        if (el) el.focus();
+                                    }, 80);
+                                }
+                            },
                             async openCamera() {
                                 const gen = (++this._gen);
                                 this.error = '';
                                 this.status = LATEKAJE_SCAN.preparing;
+                                try {
+                                    const prev = window.latekajeQr._active[readerId];
+                                    if (prev && prev !== this) { await prev.stopQuiet(); }
+                                } catch (e) {}
+                                window.latekajeQr._active[readerId] = this;
                                 if (!window.isSecureContext) {
                                     this.status = '';
                                     this.error = LATEKAJE_SCAN.https_required;
@@ -267,6 +312,7 @@ class AdminPanelProvider extends PanelProvider
                                     this.error = LATEKAJE_SCAN.permission_denied;
                                     return;
                                 }
+                                if (gen !== this._gen) return;
                                 if (!cams || !cams.length) {
                                     this.status = '';
                                     this.error = LATEKAJE_SCAN.no_camera;
@@ -317,6 +363,19 @@ class AdminPanelProvider extends PanelProvider
                             async stopQuiet() {
                                 try { if (this.scanner) { await this.scanner.stop(); this.scanner.clear(); } } catch (e) {}
                                 this.scanner = null;
+                                if (window.latekajeQr._active[readerId] === this) delete window.latekajeQr._active[readerId];
+                            },
+                            watchRemoval() {
+                                const self = this;
+                                try { if (self.observer) self.observer.disconnect(); } catch (e) {}
+                                this.observer = new MutationObserver(function () {
+                                    if (!document.getElementById(readerId)) {
+                                        self._gen++;
+                                        self.stopQuiet();
+                                        if (self.observer) self.observer.disconnect();
+                                    }
+                                });
+                                this.observer.observe(document.body, { childList: true, subtree: true });
                             }
                         };
                     }

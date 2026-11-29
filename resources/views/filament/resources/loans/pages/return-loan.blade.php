@@ -56,12 +56,12 @@
                         </label>
                         <div class="lk-scan-bar">
                             <input
+                                id="lk-return-scan-input"
                                 type="text"
                                 wire:model="scanInput"
                                 wire:keydown.enter.prevent="scanVerify"
                                 placeholder="Scan QR Unit / Kit / Wadah via USB Scanner atau ketik lalu Enter..."
                                 autocomplete="off"
-                                autofocus
                                 class="lk-input"
                             />
                             <button type="button" wire:click="scanVerify" class="lk-btn lk-btn-primary">
@@ -72,11 +72,12 @@
 
                     <div
                         class="lk-cam-box"
-                        x-data="latekajeCartScanner('reader-return-partial', (code) => $wire.scanVerify(code))"
+                        x-data="latekajeCartScanner('reader-return-partial', (code) => $wire.scanVerify(code), { inputId: 'lk-return-scan-input' })"
+                        x-init="init()"
                     >
                         <div class="lk-cam-toolbar">
                             <button type="button" x-show="!running" @click="openCamera()" class="lk-btn">
-                                📷 Scan QR via Kamera HP
+                                📷 Buka Kamera Scan QR
                             </button>
                             <button type="button" x-show="running" @click="stop()" class="lk-btn lk-btn-danger-outline">
                                 ⏹ Matikan Kamera
@@ -255,7 +256,10 @@
                     </p>
 
                     <div class="lk-field">
-                        <label class="lk-camera-upload-box">
+                        <label
+                            class="lk-camera-upload-box"
+                            @click="window.latekajeStopAllScanners && window.latekajeStopAllScanners()"
+                        >
                             <input
                                 type="file"
                                 wire:model="photo"

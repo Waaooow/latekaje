@@ -88,7 +88,7 @@ class AdminPanelProvider extends PanelProvider
 
                     return '<script>window.LATEKAJE_SCAN=' . $scan . ';</script>'
                         . <<<'HTML'
-                    <link rel="stylesheet" href="/css/latekaje.css?v=6" />
+                    <link rel="stylesheet" href="/css/latekaje.css?v=7" />
                     <script src="/js/vendor/html5-qrcode.min.js?v=2.3.8"></script>
                     <style>
                     #reader-loan-inline, #reader-table-return, #reader-checkout-cart, #reader-return-partial, #reader-scan-lookup { background: #000; }

@@ -352,4 +352,149 @@ class UnifiedAccountManagementTest extends TestCase
             $borrower->delete();
         }
     }
+
+    public function test_borrower_dashboard_displays_personal_widgets_and_catalog_availability_safely(): void
+    {
+        $kkk = User::updateOrCreate(
+            ['email' => 'uam-dash-kkk@smkw9jepara.sch.id'],
+            ['name' => 'KKK Dash Uji', 'password' => 'secret1234', 'role' => 'admin', 'is_active' => true, 'must_change_password' => false],
+        );
+
+        $memberA = Member::updateOrCreate(
+            ['code' => 'UAMDASH01'],
+            ['name' => 'Siswa Dashboard A', 'group' => 'XI TJKT 1', 'member_type' => Member::TYPE_STUDENT, 'aktif' => true],
+        );
+        $memberB = Member::updateOrCreate(
+            ['code' => 'UAMDASH02'],
+            ['name' => 'Siswa Dashboard B Rahasia', 'group' => 'XI TJKT 2', 'member_type' => Member::TYPE_STUDENT, 'aktif' => true],
+        );
+
+        $borrowerA = User::updateOrCreate(
+            ['email' => 'uam-dash-a@smkw9jepara.sch.id'],
+            [
+                'name' => 'Siswa Dashboard A',
+                'code' => 'UAMDASH01',
+                'member_id' => $memberA->id,
+                'password' => 'secret1234',
+                'role' => 'users',
+                'is_active' => true,
+                'must_change_password' => false,
+            ],
+        );
+
+        $gudang = Location::where('key', 'gudang')->firstOrFail();
+        $netCat = AssetCategory::where('code', 'NET')->firstOrFail();
+
+        $readyAsset = Asset::create([
+            'category_id' => $netCat->id,
+            'nama_alat' => 'Router Dashboard Uji Tersedia',
+            'spesifikasi' => '5x Gigabit Ethernet',
+            'tracking_mode' => Asset::MODE_SERIALIZED,
+            'requires_approval' => false,
+        ]);
+        $installedOnlyAsset = Asset::create([
+            'category_id' => $netCat->id,
+            'nama_alat' => 'Core Switch Server Terpasang Rahasia',
+            'spesifikasi' => 'Terpasang tetap di Server Room',
+            'tracking_mode' => Asset::MODE_SERIALIZED,
+            'requires_approval' => true,
+        ]);
+
+        $readyUnit = AssetItem::create([
+            'asset_id' => $readyAsset->id,
+            'nomor_seri_atau_qr' => 'TJKT-NET-8891',
+            'kondisi' => 'baik',
+            'status' => AssetItem::STATUS_AVAILABLE,
+            'location_id' => $gudang->id,
+            'purchase_price' => 1750000,
+        ]);
+        $readyUnit2 = AssetItem::create([
+            'asset_id' => $readyAsset->id,
+            'nomor_seri_atau_qr' => 'TJKT-NET-8893',
+            'kondisi' => 'baik',
+            'status' => AssetItem::STATUS_AVAILABLE,
+            'location_id' => $gudang->id,
+            'purchase_price' => 1750000,
+        ]);
+        $installedUnit = AssetItem::create([
+            'asset_id' => $installedOnlyAsset->id,
+            'nomor_seri_atau_qr' => 'TJKT-NET-8892',
+            'kondisi' => 'baik',
+            'status' => AssetItem::STATUS_INSTALLED,
+            'location_id' => $gudang->id,
+            'purchase_price' => 9500000,
+        ]);
+
+        $loanA = \App\Models\Loan::create([
+            'loan_code' => 'PNJ-2026-8891',
+            'asset_item_id' => $readyUnit->id,
+            'member_id' => $memberA->id,
+            'code' => $memberA->code,
+            'borrower_name' => $memberA->name,
+            'group' => $memberA->group,
+            'loan_type' => \App\Models\Loan::TYPE_DAILY,
+            'status' => \App\Models\Loan::STATUS_ACTIVE,
+            'tanggal_pinjam' => now()->subHours(2),
+        ]);
+        $loanB = \App\Models\Loan::create([
+            'loan_code' => 'PNJ-2026-8892',
+            'asset_item_id' => null,
+            'member_id' => $memberB->id,
+            'code' => $memberB->code,
+            'borrower_name' => $memberB->name,
+            'group' => $memberB->group,
+            'loan_type' => \App\Models\Loan::TYPE_DAILY,
+            'status' => \App\Models\Loan::STATUS_ACTIVE,
+            'tanggal_pinjam' => now()->subHours(1),
+        ]);
+
+        try {
+            // 1. Peminjam melihat 3 widget dashboard peminjam, melihat pinjamannya sendiri & ketersediaan operasional,
+            //    TIDAK melihat pinjaman siswa lain, unit terpasang permanen, maupun harga Rp
+            $this->actingAs($borrowerA);
+            $this->assertTrue(\App\Filament\Widgets\BorrowerWelcomeWidget::canView());
+            $this->assertTrue(\App\Filament\Widgets\BorrowerActiveLoansWidget::canView());
+            $this->assertTrue(\App\Filament\Widgets\BorrowerCatalogAvailabilityWidget::canView());
+
+            $this->get('/admin')
+                ->assertOk()
+                ->assertSee('Siswa Dashboard A')
+                ->assertSee('Pinjam Alat')
+                ->assertSee('Cek Alat (Scan QR)')
+                ->assertSee('Tanggungan & Pengajuan Aktif Saya')
+                ->assertSee('PNJ-2026-8891')
+                ->assertSee('Cek Ketersediaan Alat TJKT')
+                ->assertDontSee('PNJ-2026-8892')
+                ->assertDontSee('Siswa Dashboard B Rahasia')
+                ->assertDontSee('Core Switch Server Terpasang Rahasia')
+                ->assertDontSee('1.750.000')
+                ->assertDontSee('9.500.000');
+
+            // 2. Uji tabel ketersediaan lewat Livewire search (1 sedang dipinjam, 1 masih tersedia -> 1 / 2 unit)
+            Livewire::test(\App\Filament\Widgets\BorrowerCatalogAvailabilityWidget::class)
+                ->searchTable('Router Dashboard Uji Tersedia')
+                ->assertSee('Router Dashboard Uji Tersedia')
+                ->assertSee('Tersedia 1 / 2 unit')
+                ->assertDontSee('Core Switch Server Terpasang Rahasia');
+
+            // 3. KKK/Staff TIDAK melihat widget peminjam
+            $this->flushSession();
+            $this->actingAs($kkk);
+            $this->assertFalse(\App\Filament\Widgets\BorrowerWelcomeWidget::canView());
+            $this->assertFalse(\App\Filament\Widgets\BorrowerActiveLoansWidget::canView());
+            $this->assertFalse(\App\Filament\Widgets\BorrowerCatalogAvailabilityWidget::canView());
+        } finally {
+            $loanA->delete();
+            $loanB->delete();
+            $readyUnit->delete();
+            $readyUnit2->delete();
+            $installedUnit->delete();
+            $readyAsset->delete();
+            $installedOnlyAsset->delete();
+            $borrowerA->delete();
+            $memberA->delete();
+            $memberB->delete();
+            $kkk->delete();
+        }
+    }
 }

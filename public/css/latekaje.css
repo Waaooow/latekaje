@@ -894,3 +894,148 @@
     color: var(--lk-text-muted);
     font-weight: 600;
 }
+
+/* 9. Dashboard Peminjam (Siswa / Guru / Karyawan — Mobile-First Light & Dark Mode) */
+.lk-pill-neutral {
+    background: var(--lk-code-bg);
+    color: var(--lk-text);
+}
+.lk-borrower-hero {
+    background: var(--lk-surface);
+    border: 1px solid var(--lk-border-subtle);
+    border-left: 4px solid var(--lk-primary);
+    border-radius: 0.9rem;
+    padding: 1.2rem 1.35rem;
+    box-shadow: var(--lk-shadow);
+    color: var(--lk-text);
+    display: flex;
+    flex-direction: column;
+    gap: 1rem;
+}
+.lk-borrower-hero-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+.lk-borrower-identity {
+    min-width: 0;
+    flex: 1 1 320px;
+}
+.lk-borrower-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-bottom: 0.45rem;
+}
+.lk-borrower-title {
+    margin: 0;
+    font-size: 1.25rem;
+    font-weight: 800;
+    line-height: 1.25;
+    color: var(--lk-text);
+}
+.lk-borrower-sub {
+    margin: 0.35rem 0 0;
+    font-size: 0.85rem;
+    line-height: 1.5;
+    color: var(--lk-text-muted);
+}
+.lk-borrower-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem;
+    align-items: center;
+}
+.lk-borrower-cta {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.45rem;
+    padding: 0.62rem 1rem;
+    font-size: 0.86rem;
+    font-weight: 700;
+    text-decoration: none;
+    border-radius: 0.65rem;
+}
+@media (max-width: 640px) {
+    .lk-borrower-actions {
+        width: 100%;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+    }
+    .lk-borrower-actions .lk-borrower-cta:first-child {
+        grid-column: 1 / -1;
+    }
+}
+.lk-borrower-alert {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.75rem 0.95rem;
+    border-radius: 0.7rem;
+    font-size: 0.84rem;
+    line-height: 1.45;
+}
+.lk-borrower-alert-body {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    min-width: 0;
+    flex: 1;
+}
+.lk-borrower-alert--danger {
+    background: var(--lk-danger-soft);
+    color: var(--lk-danger-text);
+    border: 1px solid var(--lk-danger);
+}
+.lk-borrower-alert--info {
+    background: var(--lk-info-soft);
+    color: var(--lk-info-text);
+}
+.lk-borrower-stats {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+}
+@media (max-width: 768px) {
+    .lk-borrower-stats {
+        grid-template-columns: 1fr;
+    }
+}
+.lk-borrower-stat {
+    padding: 0.85rem 1rem;
+    border-radius: 0.75rem;
+    background: var(--lk-surface-alt);
+    border: 1px solid var(--lk-border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+.lk-borrower-stat.is-warning {
+    border-color: var(--lk-primary-border);
+    background: var(--lk-primary-soft);
+}
+.lk-borrower-stat.is-info {
+    background: var(--lk-info-soft);
+}
+.lk-borrower-stat-label {
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--lk-text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+}
+.lk-borrower-stat-value {
+    font-size: 1.55rem;
+    font-weight: 800;
+    line-height: 1.15;
+    color: var(--lk-text);
+}
+.lk-borrower-stat-note {
+    font-size: 0.76rem;
+    color: var(--lk-text-muted);
+}

@@ -727,3 +727,170 @@
     border-radius: 0.65rem;
     border: 1px solid var(--lk-border);
 }
+
+
+/* 8. Halaman Tentang Aplikasi (Light & Dark Mode) */
+.lk-about-shell {
+    display: flex;
+    flex-direction: column;
+    gap: 1.15rem;
+}
+.lk-about-hero {
+    border-left: 4px solid var(--lk-primary);
+}
+.lk-about-brand {
+    display: flex;
+    align-items: flex-start;
+    gap: 1rem;
+}
+@media (max-width: 640px) {
+    .lk-about-brand {
+        flex-direction: column;
+    }
+}
+.lk-about-logo {
+    width: 3.75rem;
+    height: 3.75rem;
+    object-fit: contain;
+    border-radius: 0.75rem;
+    background: var(--lk-surface-alt);
+    border: 1px solid var(--lk-border-subtle);
+    padding: 0.35rem;
+    flex-shrink: 0;
+}
+.lk-about-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-bottom: 0.4rem;
+}
+.lk-about-title {
+    margin: 0;
+    font-size: 1.18rem;
+    font-weight: 800;
+    color: var(--lk-text);
+    line-height: 1.3;
+}
+.lk-about-lead {
+    margin: 0.4rem 0 0;
+    font-size: 0.88rem;
+    line-height: 1.6;
+    color: var(--lk-text-muted);
+}
+.lk-about-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.85rem;
+    margin-top: 0.9rem;
+}
+@media (max-width: 1024px) {
+    .lk-about-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+@media (max-width: 640px) {
+    .lk-about-grid {
+        grid-template-columns: 1fr;
+    }
+}
+.lk-about-feature {
+    padding: 0.9rem;
+    border-radius: 0.75rem;
+    background: var(--lk-surface-alt);
+    border: 1px solid var(--lk-border-subtle);
+}
+.lk-about-feature-head {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.45rem;
+    font-size: 0.9rem;
+    color: var(--lk-text);
+}
+.lk-about-feature p {
+    margin: 0;
+    font-size: 0.82rem;
+    line-height: 1.55;
+    color: var(--lk-text-muted);
+}
+.lk-about-two-col {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+    gap: 1.15rem;
+    align-items: start;
+}
+@media (max-width: 960px) {
+    .lk-about-two-col {
+        grid-template-columns: 1fr;
+    }
+}
+.lk-about-steps {
+    margin: 0.8rem 0 0;
+    padding-left: 1.25rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.65rem;
+    font-size: 0.84rem;
+    line-height: 1.55;
+    color: var(--lk-text-muted);
+}
+.lk-about-steps strong {
+    color: var(--lk-text);
+}
+.lk-about-table-wrap {
+    overflow-x: auto;
+    margin-top: 0.75rem;
+}
+.lk-about-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.82rem;
+}
+.lk-about-table th,
+.lk-about-table td {
+    text-align: left;
+    padding: 0.55rem 0.6rem;
+    border-bottom: 1px solid var(--lk-border-subtle);
+    vertical-align: top;
+    color: var(--lk-text-muted);
+}
+.lk-about-table th {
+    font-weight: 700;
+    color: var(--lk-text);
+    background: var(--lk-surface-alt);
+}
+.lk-about-table td:first-child {
+    white-space: nowrap;
+}
+.lk-about-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 0.75rem;
+    margin-top: 0.8rem;
+}
+@media (max-width: 900px) {
+    .lk-about-meta-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+@media (max-width: 640px) {
+    .lk-about-meta-grid {
+        grid-template-columns: 1fr;
+    }
+}
+.lk-about-meta-item {
+    padding: 0.7rem 0.85rem;
+    border-radius: 0.65rem;
+    background: var(--lk-surface-alt);
+    border: 1px solid var(--lk-border-subtle);
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+    font-size: 0.83rem;
+    color: var(--lk-text);
+}
+.lk-about-meta-label {
+    font-size: 0.73rem;
+    color: var(--lk-text-muted);
+    font-weight: 600;
+}

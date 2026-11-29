@@ -25,7 +25,7 @@ return [
     'nav_units' => 'Unit Data/QR',
     'nav_assets' => 'Assets',
     'nav_loans' => 'Loans',
-    'nav_users' => 'Manage Users',
+    'nav_users' => 'Accounts & Users',
     'nav_locations' => 'Locations',
     'nav_classes' => 'Classes',
     'nav_students' => 'Students',

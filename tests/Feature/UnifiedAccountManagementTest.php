@@ -212,6 +212,22 @@ class UnifiedAccountManagementTest extends TestCase
                 ->assertSet('borrowerName', 'Mas Toolman')
                 ->assertSet('borrowerCode', 'KAR202001')
                 ->assertSet('group', 'KARYAWAN');
+
+            // Halaman Tentang Aplikasi v4 rinci: pengelola melihat detail runtime, peminjam tidak melihat PHP Runtime
+            $this->get('/admin/about-app')
+                ->assertOk()
+                ->assertSee('Modul & Kemampuan Utama v4', false)
+                ->assertSee('PHP Runtime');
+
+            $borrower = User::where('role', 'users')->where('is_active', true)->where('must_change_password', false)->first();
+            if ($borrower) {
+                $this->flushSession();
+                $this->actingAs($borrower)
+                    ->get('/admin/about-app')
+                    ->assertOk()
+                    ->assertSee('Panduan Singkat Penggunaan')
+                    ->assertDontSee('PHP Runtime');
+            }
         } finally {
             $kkk->delete();
             $toolman->delete();

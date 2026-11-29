@@ -438,6 +438,8 @@ class Phase25PrintAndCatalogTest extends TestCase
                             }
                         }
 
+                        $xpath->registerNamespace('barcode', \App\Services\PtouchLbxService::NS_BARCODE);
+
                         foreach ($xpath->query('//pt:objectStyle') as $os) {
                             $x = (float) rtrim((string) $os->attributes?->getNamedItem('x')?->nodeValue, 'pt');
                             $y = (float) rtrim((string) $os->attributes?->getNamedItem('y')?->nodeValue, 'pt');
@@ -445,8 +447,20 @@ class Phase25PrintAndCatalogTest extends TestCase
                             $h = (float) rtrim((string) $os->attributes?->getNamedItem('height')?->nodeValue, 'pt');
                             $this->assertGreaterThanOrEqual(5.59, $x, "X < 5.6 pada {$presetKey}");
                             $this->assertLessThanOrEqual($expect['paperH'] - 5.59, $x + $w, "X+W melampaui batas cetak pada {$presetKey}");
-                            $this->assertGreaterThanOrEqual($expect['marginY'] - 0.01, $y, "Y < margin pada {$presetKey}");
-                            $this->assertLessThanOrEqual($expect['paperW'] - $expect['marginY'] + 0.01, $y + $h, "Y+H melampaui batas cetak pada {$presetKey}");
+
+                            if ($os->parentNode?->localName === 'barcode') {
+                                $qrStyleNode = $xpath->query('./barcode:qrcodeStyle', $os->parentNode)->item(0);
+                                $cellVal = (float) rtrim((string) $qrStyleNode?->attributes?->getNamedItem('cellSize')?->nodeValue, 'pt');
+                                $quietPt = 2.0 * $cellVal;
+                                // Kotak total QR wajib dalam lebar pita, sedangkan tinta hitam aktual wajib dalam area cetak bingkai
+                                $this->assertGreaterThanOrEqual(0.0, $y, "QR Y < 0 pada {$presetKey}");
+                                $this->assertLessThanOrEqual($expect['paperW'] + 0.01, $y + $h, "QR Y+H melampaui lebar pita pada {$presetKey}");
+                                $this->assertGreaterThanOrEqual($expect['marginY'] - 0.01, $y + $quietPt, "Tinta QR Y < margin cetak pada {$presetKey}");
+                                $this->assertLessThanOrEqual($expect['paperW'] - $expect['marginY'] + 0.01, $y + $h - $quietPt, "Tinta QR Y+H melampaui batas cetak pada {$presetKey}");
+                            } else {
+                                $this->assertGreaterThanOrEqual($expect['marginY'] - 0.01, $y, "Y < margin pada {$presetKey}");
+                                $this->assertLessThanOrEqual($expect['paperW'] - $expect['marginY'] + 0.01, $y + $h, "Y+H melampaui batas cetak pada {$presetKey}");
+                            }
                         }
 
                         foreach ($xpath->query('//text:text') as $textNode) {
@@ -456,15 +470,13 @@ class Phase25PrintAndCatalogTest extends TestCase
                         }
 
                         // Validasi keselarasan desain tiap preset dengan preview web (tanpa ganda, font/weight/garis/QR 180 DPI presisi, nol tabrakan QR-teks)
-                        $xpath->registerNamespace('barcode', \App\Services\PtouchLbxService::NS_BARCODE);
-
                         $qrBoxes = [];
                         foreach ($xpath->query('//barcode:barcode') as $bcNode) {
                             $bcStyle = $xpath->query('./pt:objectStyle', $bcNode)->item(0);
                             $qrStyle = $xpath->query('./barcode:qrcodeStyle', $bcNode)->item(0);
                             $cellVal = (float) rtrim((string) $qrStyle?->attributes?->getNamedItem('cellSize')?->nodeValue, 'pt');
-                            // Wajib kelipatan 0.4pt (grid 180 DPI PT-P750W: 0.8pt / 1.2pt / 1.6pt) agar P-touch Editor 6 tidak fallback 1.2pt V2!
-                            $this->assertContains($cellVal, [0.8, 1.2, 1.6], "cellSize {$cellVal}pt pada {$presetKey} bukan kelipatan dot 0.4pt PT-P750W");
+                            // Wajib kelipatan 0.4pt (grid 180 DPI PT-P750W: 0.8pt / 1.2pt / 1.6pt / 2.0pt) agar P-touch Editor 6 tidak fallback 1.2pt V2!
+                            $this->assertContains($cellVal, [0.8, 1.2, 1.6, 2.0], "cellSize {$cellVal}pt pada {$presetKey} bukan kelipatan dot 0.4pt PT-P750W");
 
                             $bx = (float) rtrim((string) $bcStyle?->attributes?->getNamedItem('x')?->nodeValue, 'pt');
                             $by = (float) rtrim((string) $bcStyle?->attributes?->getNamedItem('y')?->nodeValue, 'pt');
@@ -494,7 +506,7 @@ class Phase25PrintAndCatalogTest extends TestCase
                         }
 
                         if ($expect['resolved'] === 'mini_12') {
-                            $this->assertStringContainsString('cellSize="0.8pt"', $labelXml);
+                            $this->assertStringContainsString('cellSize="1.2pt"', $labelXml);
                             $this->assertStringContainsString('name="Segoe UI Black"', $labelXml);
                             $this->assertStringContainsString('weight="900"', $labelXml);
                             $this->assertStringContainsString('weight="400"', $labelXml);
@@ -505,12 +517,12 @@ class Phase25PrintAndCatalogTest extends TestCase
                             $this->assertStringContainsString('LIPAT KABEL', $labelXml);
                             $this->assertStringNotContainsString('LIPAT DI KABEL', $labelXml);
                             $this->assertStringContainsString('horizontalAlignment="RIGHT"', $labelXml);
-                            $this->assertStringContainsString('cellSize="0.8pt"', $labelXml);
+                            $this->assertStringContainsString('cellSize="1.2pt"', $labelXml);
                         }
 
                         if ($expect['resolved'] === 'medium_24') {
                             $this->assertStringNotContainsString('effect="OUTLINE"', $labelXml);
-                            $this->assertStringContainsString('cellSize="1.6pt"', $labelXml);
+                            $this->assertStringContainsString('cellSize="2.0pt"', $labelXml);
                             $this->assertStringContainsString('name="Segoe UI Black"', $labelXml);
                             $this->assertStringContainsString('weight="900"', $labelXml);
                             $this->assertStringContainsString('weight="400"', $labelXml);
@@ -530,7 +542,7 @@ class Phase25PrintAndCatalogTest extends TestCase
                     }
                 }
 
-                // Opsi show_location=0 -> mode 3 baris bersih identik preview web (tanpa F5/Katalog, cellSize 1.6pt)
+                // Opsi show_location=0 -> mode 3 baris bersih identik preview web (tanpa F5/Katalog, cellSize 2.0pt)
                 $unitNoSn = AssetItem::create([
                     'asset_id' => $sensorAsset->id,
                     'nomor_seri_atau_qr' => 'TJKT-IOT-8803',
@@ -563,7 +575,7 @@ class Phase25PrintAndCatalogTest extends TestCase
                     $this->assertStringNotContainsString('Katalog:', $xmlClean);
                     $this->assertStringNotContainsString('Box Sensor 3', $xmlClean);
                     $this->assertStringContainsString('height="18pt"', $xmlClean);
-                    $this->assertStringContainsString('cellSize="1.6pt"', $xmlClean);
+                    $this->assertStringContainsString('cellSize="2.0pt"', $xmlClean);
                     $this->assertStringContainsString('verticalAlignment="TOP"', $xmlClean);
                     $this->assertStringEndsWith(',""'."\r\n", $csvClean);
                 } finally {

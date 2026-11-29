@@ -631,8 +631,6 @@ class PtouchLbxService
         $qrMetrics = $this->resolveQrMetrics(max(strlen($code), (int) ($maxCodeLen ?? 0)), 20.5);
         $qrSize = $qrMetrics['size'];
 
-        $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.5, false);
-
         $qrOffsetX = round(($slotW - $qrSize) / 2, 1);
         $qrOffsetY = $qrSize <= 20.5 ? 0.8 : 0.4;
         $this->addQrBarcode(
@@ -642,10 +640,13 @@ class PtouchLbxService
             $topY + $qrOffsetY,
             $qrSize,
             $code,
-            $this->pt($qrMetrics['cell']),
+            $this->cellPt($qrMetrics['cell']),
             false,
             $bindDatabase ? 'F1' : null,
         );
+
+        // Bingkai luar digambar sesudah QR agar quiet-zone putih tidak memutus garis bingkai
+        $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.5, false);
 
         $textOffsetY = $qrSize <= 20.5 ? 21.4 : 23.4;
         $textHeight = $qrSize <= 20.5 ? 5.8 : 4.2;
@@ -667,7 +668,7 @@ class PtouchLbxService
     }
 
     /**
-     * Preset 2: XS Mini 40x12mm (Pita TZe 12mm Putih) — tepat 40.0mm, cellSize 0.8pt (2 dot 180 DPI), identik web.
+     * Preset 2: XS Mini 40x12mm (Pita TZe 12mm Putih) — tepat 40.0mm, cellSize 1.2pt (3 dot 180 DPI -> tinta QR 25.2pt = 8.9mm), identik web.
      *
      * @param  array<string, mixed>  $label
      */
@@ -686,18 +687,18 @@ class PtouchLbxService
         $name = $this->cleanText((string) ($label['name'] ?? ''));
         $header = $this->headerText($label, 'mini_12');
 
-        $qrMetrics = $this->resolveQrMetrics(max(strlen($code), (int) ($maxCodeLen ?? 0)), 25.0);
+        // Untuk kode V1 (<=14 char), cellSize 1.2pt menghasilkan tinta QR 25.2pt (8.9mm) yang pas di dalam tinggi cetak 28.0pt (9.9mm);
+        // quiet-zone putih 2.4pt/sisi membuat kotak total 30.0pt dipusatkan di y=1.8pt (tinta hitam 4.2..29.4pt tetap di dalam bingkai 2.8..30.8pt).
+        $qrMetrics = $this->resolveQrMetrics(max(strlen($code), (int) ($maxCodeLen ?? 0)), 26.0, maxBoxPt: 30.0);
         $qrSize = $qrMetrics['size'];
-        $qrX = $slotX + ($qrSize <= 20.5 ? 2.4 : 1.4);
+        $qrX = $qrSize > 25.0 ? $slotX : ($slotX + ($qrSize <= 20.5 ? 2.4 : 1.4));
         $qrY = round($topY + (($height - $qrSize) / 2), 1);
 
-        $textX = $slotX + 25.4;
-        $textW = $slotW - 27.6;
+        $textOffset = $qrSize > 25.0 ? 30.4 : 25.4;
+        $textX = $slotX + $textOffset;
+        $textW = $slotW - $textOffset - 2.0;
 
-        // Bentuk (z-order bawah): bingkai luar + garis tipis bawah header (sama dengan web)
-        $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.6, false);
-        $this->addRect($doc, $objects, $textX, $topY + 8.2, $textW, 0.5, 0.2, true);
-
+        // Gambar QR lebih dulu lalu bingkai luar (brushStyle=NULL) di atasnya agar quiet-zone putih tidak memutus garis bingkai
         $this->addQrBarcode(
             $doc,
             $objects,
@@ -705,10 +706,13 @@ class PtouchLbxService
             $qrY,
             $qrSize,
             $code,
-            $this->pt($qrMetrics['cell']),
+            $this->cellPt($qrMetrics['cell']),
             false,
             $bindDatabase ? 'F1' : null,
         );
+
+        $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.6, false);
+        $this->addRect($doc, $objects, $textX, $topY + 8.2, $textW, 0.5, 0.2, true);
 
         $this->addText($doc, $objects, $textX, $topY + 1.6, $textW, 6.0, $header, 'Segoe UI Black', 4.5, 900, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
         $this->addText($doc, $objects, $textX, $topY + 9.4, $textW, 8.6, $code, 'Consolas', 6.4, 400, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
@@ -716,7 +720,7 @@ class PtouchLbxService
     }
 
     /**
-     * Preset 3: CF Cable Flag 72x12mm (Pita TZe 12mm Kuning) — tepat 72.0mm, cellSize 0.8pt, sayap kanan cermin + garis putus-putus lipat.
+     * Preset 3: CF Cable Flag 72x12mm (Pita TZe 12mm Kuning) — tepat 72.0mm, cellSize 1.2pt (tinta QR 8.9mm), sayap kanan cermin + garis putus-putus lipat.
      *
      * @param  array<string, mixed>  $label
      */
@@ -731,32 +735,32 @@ class PtouchLbxService
         ?int $maxCodeLen = null,
     ): void {
         $slotW = self::PRESET_GEOMETRY['flag_12']['slot_w'];
-        $wingW = 73.0;
-        $foldW = 46.9;
+        $wingW = 76.5; // 27.0mm tepat seperti preview web
+        $foldW = round($slotW - ($wingW * 2), 1); // 39.9pt (~14.1mm)
 
         $code = $this->cleanText((string) ($label['code'] ?? ''));
         $name = $this->cleanText((string) ($label['name'] ?? ''));
         $header = $this->headerText($label, 'flag_12');
         $effectiveCodeLen = max(strlen($code), (int) ($maxCodeLen ?? 0));
 
-        // Bentuk (z-order bawah): bingkai luar + 2 garis vertikal putus-putus zona lipat kabel
-        $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.6, false);
-
         $foldX = $slotX + $wingW;
+
+        // Sayap kiri: [QR] [Teks rata kiri]
+        $this->appendFlagWing($doc, $objects, $slotX, $topY, $wingW, $height, $code, $name, $header, $effectiveCodeLen, $bindDatabase, mirrored: false);
+
+        // Sayap kanan (cermin identik web): [Teks rata kanan] [QR]
+        $this->appendFlagWing($doc, $objects, $foldX + $foldW, $topY, $wingW, $height, $code, $name, $header, $effectiveCodeLen, $bindDatabase, mirrored: true);
+
+        // Bingkai luar & 2 garis vertikal putus-putus zona lipat digambar di atas QR agar tetap utuh
+        $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.6, false);
         foreach ([$foldX, $foldX + $foldW - 0.5] as $dashX) {
             foreach ([1.6, 8.4, 15.2, 22.0] as $dashOffsetY) {
                 $this->addRect($doc, $objects, $dashX, $topY + $dashOffsetY, 0.5, 4.4, 0.2, true);
             }
         }
 
-        // Sayap kiri: [QR] [Teks rata kiri]
-        $this->appendFlagWing($doc, $objects, $slotX, $topY, $wingW, $height, $code, $name, $header, $effectiveCodeLen, $bindDatabase, mirrored: false);
-
         // Zona lipat tengah — teks statis identik web ("LIPAT KABEL")
         $this->addText($doc, $objects, $foldX + 1.5, $topY + 8.5, $foldW - 3.0, 11.0, 'LIPAT KABEL', 'Segoe UI', 4.5, 700, 'CENTER');
-
-        // Sayap kanan (cermin identik web): [Teks rata kanan] [QR]
-        $this->appendFlagWing($doc, $objects, $foldX + $foldW, $topY, $wingW, $height, $code, $name, $header, $effectiveCodeLen, $bindDatabase, mirrored: true);
     }
 
     private function appendFlagWing(
@@ -773,14 +777,15 @@ class PtouchLbxService
         bool $bindDatabase = false,
         bool $mirrored = false,
     ): void {
-        $qrMetrics = $this->resolveQrMetrics($effectiveCodeLen, 25.0);
+        $qrMetrics = $this->resolveQrMetrics($effectiveCodeLen, 26.0, maxBoxPt: 30.0);
         $qrSize = $qrMetrics['size'];
-        $qrPad = $qrSize <= 20.5 ? 1.8 : 1.2;
+        $qrPad = $qrSize > 25.0 ? 0.0 : ($qrSize <= 20.5 ? 1.8 : 1.2);
+        $textGap = $qrSize > 25.0 ? 0.4 : 1.8;
         $qrY = round($topY + (($height - $qrSize) / 2), 1);
 
         $qrX = $mirrored ? ($wingX + $wingW - $qrSize - $qrPad) : ($wingX + $qrPad);
-        $textX = $mirrored ? ($wingX + 1.6) : ($wingX + $qrPad + $qrSize + 1.8);
-        $textW = $wingW - ($qrPad + $qrSize + 1.8) - 1.6;
+        $textX = $mirrored ? ($wingX + 1.4) : ($wingX + $qrPad + $qrSize + $textGap);
+        $textW = $wingW - ($qrPad + $qrSize + $textGap) - 1.4;
         $align = $mirrored ? 'RIGHT' : 'LEFT';
 
         $this->addQrBarcode(
@@ -790,7 +795,7 @@ class PtouchLbxService
             $qrY,
             $qrSize,
             $code,
-            $this->pt($qrMetrics['cell']),
+            $this->cellPt($qrMetrics['cell']),
             false,
             $bindDatabase ? 'F1' : null,
         );
@@ -801,7 +806,7 @@ class PtouchLbxService
     }
 
     /**
-     * Preset 4: M Sedang 55x24mm (Pita TZe 24mm Putih / Kuning) — tepat 55.0mm, QR besar 1.6pt (4 dot 180 DPI),
+     * Preset 4: M Sedang 55x24mm (Pita TZe 24mm Putih / Kuning) — tepat 55.0mm, QR besar 2.0pt (5 dot 180 DPI -> tinta QR 42.0pt = 14.8mm),
      * bobot huruf, jarak, & mode 3/4 baris identik dengan preview web.
      *
      * @param  array<string, mixed>  $label
@@ -826,21 +831,19 @@ class PtouchLbxService
         $renderMeta = $metaLine !== '' || ($bindDatabase && $metaFallback !== '');
         $displayMeta = $metaLine !== '' ? $metaLine : $metaFallback;
 
-        // QR Code besar proporsional memakai kelipatan dot 180 DPI (1.6pt -> 40.0pt utk V1 / 46.4pt utk V2)
-        $qrMetrics = $this->resolveQrMetrics(max(strlen($code), (int) ($maxCodeLen ?? 0)), 47.6);
+        // QR Code besar proporsional memakai kelipatan dot 180 DPI:
+        // V1 (<=14 char) -> cellSize 2.0pt (kotak 50.0pt <= 51.2pt, tinta hitam 42.0pt = 14.8mm)
+        // V2 (15-26 char) -> cellSize 1.6pt (kotak 46.4pt <= 51.2pt, tinta hitam 40.0pt = 14.1mm)
+        $qrMetrics = $this->resolveQrMetrics(max(strlen($code), (int) ($maxCodeLen ?? 0)), 44.0, maxBoxPt: 50.4);
         $qrSize = $qrMetrics['size'];
-        $qrX = $slotX + ($qrSize <= 41.0 ? 4.4 : 2.0);
+        $qrX = $slotX + ($qrSize >= 49.0 ? 0.6 : ($qrSize <= 41.0 ? 4.4 : 2.0));
         $qrY = round($topY + (($height - $qrSize) / 2), 1);
 
-        $textOffset = $qrSize <= 41.0 ? 48.2 : 50.4;
+        $textOffset = $qrSize >= 49.0 ? 51.2 : ($qrSize <= 41.0 ? 48.2 : 50.4);
         $textX = $slotX + $textOffset;
         $textW = $slotW - $textOffset - 3.0;
 
-        // Bentuk (z-order bawah): bingkai luar + garis pemisah tipis bawah header (sama seperti preview web)
-        $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.7, false);
-        $underlineY = $renderMeta ? ($topY + 11.0) : ($topY + 15.2);
-        $this->addRect($doc, $objects, $textX, $underlineY, $textW, 0.7, 0.2, true);
-
+        // Gambar QR lebih dulu lalu bingkai luar (brushStyle=NULL) di atasnya agar bingkai tetap utuh tajam
         $this->addQrBarcode(
             $doc,
             $objects,
@@ -848,10 +851,14 @@ class PtouchLbxService
             $qrY,
             $qrSize,
             $code,
-            $this->pt($qrMetrics['cell']),
+            $this->cellPt($qrMetrics['cell']),
             false,
             $bindDatabase ? 'F1' : null,
         );
+
+        $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.7, false);
+        $underlineY = $renderMeta ? ($topY + 11.0) : ($topY + 15.2);
+        $this->addRect($doc, $objects, $textX, $underlineY, $textW, 0.7, 0.2, true);
 
         if ($renderMeta) {
             // Mode 4 baris (hanya saat Tampilkan Lokasi di Stiker aktif)
@@ -969,28 +976,45 @@ class PtouchLbxService
      * Hitung ukuran sel QR (`cellSize`) & kotak aktual pada grid thermal 180 DPI Brother PT-P750W.
      *
      * ATURAN KRITIS PT-P750W (180 DPI -> 1 dot = 0.4pt):
-     * Brother P-touch Editor 6 HANYA menerima `cellSize` kelipatan tepat 0.4pt (`0.8pt`, `1.2pt`, `1.6pt`).
-     * Nilai di luar grid (mis. `1pt` atau `1.9pt`) ditolak & direset otomatis ke default `1.2pt` Version 2
-     * (`34.8pt`), yang menyebabkan QR meluber keluar pada pita 12mm dan menyusut pada pita 24mm.
+     * Brother P-touch Editor 6 HANYA menerima `cellSize` kelipatan tepat 0.4pt (`0.8pt`, `1.2pt`, `1.6pt`, `2.0pt`).
+     * Nilai di luar grid (mis. `1pt` atau `1.9pt`) ditolak & direset otomatis ke default `1.2pt` Version 2.
+     * Quiet-zone putih Brother selalu +4 modul (`2 × cellSize` per sisi), sehingga:
+     * - `inkSize  = inkModules × cell` (tinta hitam aktual yang WAJIB muat dalam tinggi cetak bingkai)
+     * - `boxSize  = (inkModules + 4) × cell` (kotak total termasuk quiet-zone putih)
      *
-     * @return array{cell: float, size: float}
+     * @return array{cell: float, size: float, ink: float}
      */
-    private function resolveQrMetrics(int $payloadLen, float $maxBoxPt): array
+    private function resolveQrMetrics(int $payloadLen, float $maxInkPt, ?float $maxBoxPt = null): array
     {
-        $modules = match (true) {
-            $payloadLen <= 14 => 25, // QR Version 1 (21x21 + 4 quiet-zone Brother)
-            $payloadLen <= 26 => 29, // QR Version 2 (25x25 + 4 quiet-zone Brother)
-            default => 33,           // QR Version 3 (29x29 + 4 quiet-zone Brother)
+        $inkModules = match (true) {
+            $payloadLen <= 14 => 21, // QR Version 1 (21x21)
+            $payloadLen <= 26 => 25, // QR Version 2 (25x25)
+            default => 29,           // QR Version 3 (29x29)
         };
+        $boxModules = $inkModules + 4; // +2 modul quiet-zone putih per sisi
+        $boxCap = $maxBoxPt ?? $maxInkPt;
 
-        foreach ([1.6, 1.2, 0.8] as $cell) {
-            $size = round($modules * $cell, 1);
-            if ($size <= $maxBoxPt) {
-                return ['cell' => $cell, 'size' => $size];
+        foreach ([2.0, 1.6, 1.2, 0.8] as $cell) {
+            $ink = round($inkModules * $cell, 1);
+            $size = round($boxModules * $cell, 1);
+            if ($ink <= $maxInkPt && $size <= $boxCap) {
+                return ['cell' => $cell, 'size' => $size, 'ink' => $ink];
             }
         }
 
-        return ['cell' => 0.8, 'size' => round($modules * 0.8, 1)];
+        return [
+            'cell' => 0.8,
+            'size' => round($boxModules * 0.8, 1),
+            'ink' => round($inkModules * 0.8, 1),
+        ];
+    }
+
+    /**
+     * Format cellSize/barWidth selalu 1 angka desimal (cth: `0.8pt`, `1.2pt`, `1.6pt`, `2.0pt`) sesuai standar .lbx Brother.
+     */
+    private function cellPt(float $value): string
+    {
+        return number_format($value, 1, '.', '').'pt';
     }
 
     private function addText(

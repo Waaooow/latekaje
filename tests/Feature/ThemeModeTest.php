@@ -23,10 +23,10 @@ class ThemeModeTest extends TestCase
         $this->assertStringContainsString('--lk-surface:', $css);
         $this->assertStringContainsString('.lk-theme-toggle', $css);
 
-        // Login page includes quick theme toggle + v2 CSS tokens
+        // Login page includes quick theme toggle + cache-busted CSS tokens
         $loginRes = $this->get('/admin/login');
         $loginRes->assertOk();
-        $loginRes->assertSee('/css/latekaje.css?v=3', false);
+        $loginRes->assertSee('/css/latekaje.css?v=', false);
         $loginRes->assertSee('lk-auth-theme-floating', false);
         $loginRes->assertSee('lk-theme-toggle', false);
 

@@ -64,6 +64,8 @@ Wajib periksa & isi nilai berikut:
 ```bash
 mkdir -p src/bootstrap/cache \
   src/storage/app/private/returns \
+  src/storage/app/private/procurements \
+  src/storage/app/private/damage-tickets \
   src/storage/app/public \
   src/storage/framework/cache/data \
   src/storage/framework/sessions \
@@ -90,6 +92,8 @@ docker exec smk-latekaje-web chown -R application:application /var/www/html/vend
 docker exec -u application smk-latekaje-web php artisan optimize:clear
 docker exec -u application smk-latekaje-web php artisan key:generate --force
 docker exec -u application smk-latekaje-web php artisan migrate --force --seed
+# Opsional: isi katalog master 155+ alat & bahan habis pakai TJKT (100% idempoten, stok awal 0):
+docker exec -u application smk-latekaje-web php artisan db:seed --class=TjktCatalogSeeder --force
 docker exec -u application smk-latekaje-web php artisan storage:link
 docker exec -u application smk-latekaje-web php artisan optimize
 ```
@@ -115,20 +119,22 @@ Buka dashboard NPM (`https://npm.eskasongo.sch.id/`) → **Hosts → Proxy Hosts
    docker logs --tail 30 smk-latekaje-web
    ```
 2. Buka `https://inv.tjkt.smkw9jepara.sch.id/admin/login` dari HP & PC:
-   - Login sebagai Super Admin (`SUPERADMIN_EMAIL`) → cek menu **Data Unit/QR**, **Anggota**, **Log Aktivitas**, dan **Setting**.
+   - Login sebagai Super Admin (`SUPERADMIN_EMAIL`) → cek menu **Data Unit/QR**, **Barang Masuk**, **Akun & Pengguna**, **Log Aktivitas**, dan **Setting**.
    - Cek header keamanan: `curl -I https://inv.tjkt.smkw9jepara.sch.id/admin/login` (harus ada `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Permissions-Policy: camera=(self)`).
-   - Uji akun siswa uji (NIS + tanggal lahir `DDMMYYYY`): harus dipaksa ganti password di `/admin/profile`, tidak bisa akses `/print-qr` (`403`) maupun `/admin/data-per-lokasi` (`403`), dan scanner kamera HP berjalan normal lewat HTTPS.
+   - Uji akun siswa uji (NIS + tanggal lahir `DDMMYYYY`): harus dipaksa ganti password di `/admin/profile`, tampil **Dashboard Peminjam Mobile-First**, bisa membuka **Cek Alat (Scan QR)** (`/admin/scan-lookup`), tidak bisa akses `/print-qr` (`403`) maupun `/admin/data-per-lokasi` (`403`), dan scanner kamera HP berjalan normal lewat HTTPS.
 
 ---
 
-## Cara Update Cepat (Untuk Deploy Fase 2, 3, 4 Nanti)
+## Cara Update Cepat (Produksi `latekaje-v4`)
 ```bash
 cd /home/eskasongo/docker/smk-latekaje-web/src
 git pull origin latekaje-v4
 
 cd /home/eskasongo/docker/smk-latekaje-web
-docker exec smk-latekaje-web composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
-docker exec smk-latekaje-web chown -R application:application /var/www/html/vendor /var/www/html/storage /var/www/html/bootstrap/cache
+# Jalankan composer install hanya jika composer.lock ikut berubah:
+# docker exec smk-latekaje-web composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
+# docker exec smk-latekaje-web chown -R application:application /var/www/html/vendor /var/www/html/storage /var/www/html/bootstrap/cache
 docker exec -u application smk-latekaje-web php artisan migrate --force
+docker exec -u application smk-latekaje-web php artisan optimize:clear
 docker exec -u application smk-latekaje-web php artisan optimize
 ```

@@ -276,8 +276,11 @@ class PtouchLbxService
         $batchMetaSample = (string) ($orderedLabels
             ->map(fn (array $label): string => $this->metaText($label, $showLocation))
             ->first(fn (string $meta): bool => $meta !== '') ?? '');
+        $batchMaxCodeLen = (int) ($orderedLabels
+            ->map(fn (array $label): int => strlen($this->cleanText((string) ($label['code'] ?? ''))))
+            ->max() ?? strlen($this->cleanText((string) ($sampleLabel['code'] ?? ''))));
 
-        $labelXml = $this->buildLbxsLabelXml($sampleLabel, $thermalPreset, $showLocation, $batchMetaSample);
+        $labelXml = $this->buildLbxsLabelXml($sampleLabel, $thermalPreset, $showLocation, $batchMetaSample, $batchMaxCodeLen);
         $propXml = $this->buildPropXml();
         $innerLbxBinary = $this->packZipEntries([
             'label.xml' => $labelXml,
@@ -359,6 +362,7 @@ class PtouchLbxService
         string $preset,
         bool $showLocation = false,
         ?string $batchMetaSample = null,
+        ?int $batchMaxCodeLen = null,
     ): string {
         $this->objectSeq = 0;
 
@@ -371,6 +375,10 @@ class PtouchLbxService
         $totalHeightPt = round((self::MARGIN_EDGE_PT * 2) + $contentWidthPt, 1);
         $paperColor = $this->resolvePaperColor($thermalPreset, $sampleLabel);
         $resolvedMetaSample = $batchMetaSample ?? $this->metaText($sampleLabel, $showLocation);
+        $maxCodeLen = max(
+            strlen($this->cleanText((string) ($sampleLabel['code'] ?? ''))),
+            (int) ($batchMaxCodeLen ?? 0),
+        );
 
         [$doc, $root, $objects] = $this->createBaseLabelDocument($tape, $contentWidthPt, $totalHeightPt, $paperColor);
 
@@ -378,12 +386,12 @@ class PtouchLbxService
 
         if ($thermalPreset === 'micro_12x12') {
             $centeredX = round($slotX + (($contentWidthPt - $geom['slot_w']) / 2), 1);
-            $this->appendMicroSticker($doc, $objects, $sampleLabel, $centeredX, (float) $tape['bgY'], (float) $tape['bgH'], true);
+            $this->appendMicroSticker($doc, $objects, $sampleLabel, $centeredX, (float) $tape['bgY'], (float) $tape['bgH'], true, $maxCodeLen);
         } else {
             match ($thermalPreset) {
-                'mini_12' => $this->appendMiniSticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], true),
-                'flag_12' => $this->appendFlagSticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], true),
-                default => $this->appendMedium24Sticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], $showLocation, true, $resolvedMetaSample),
+                'mini_12' => $this->appendMiniSticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], true, $maxCodeLen),
+                'flag_12' => $this->appendFlagSticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], true, $maxCodeLen),
+                default => $this->appendMedium24Sticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], $showLocation, true, $resolvedMetaSample, $maxCodeLen),
             };
         }
 
@@ -398,22 +406,23 @@ class PtouchLbxService
      * Kolom posisional:
      * - F1: QR_CODE (kode QR penuh)
      * - F2: DISPLAY_CODE (kode pendek untuk Micro 12x12mm atau kode penuh untuk preset lain)
-     * - F3: HEADER (INVENTARIS TJKT / Alat Kritis / Kit Custom)
+     * - F3: HEADER (INVENTARIS TJKT / INVENTARIS TJKT * / KIT CUSTOM TJKT)
      * - F4: NAMA_ALAT
-     * - F5: META_INFO (lokasi jika diaktifkan, atau S/N pabrik bila ada; kosong jika tidak perlu)
+     * - F5: META_INFO (lokasi/rak hanya saat Tampilkan Lokasi aktif — identik dengan preview web)
      *
      * @param  Collection<int, array<string, mixed>>  $labels
      */
     public function buildEmbeddedCsv(Collection $labels, bool $showLocation = false, string $preset = 'medium_24'): string
     {
         $lines = [];
-        $useShortDisplay = $this->resolveThermalPreset($preset) === 'micro_12x12';
+        $thermalPreset = $this->resolveThermalPreset($preset);
+        $useShortDisplay = $thermalPreset === 'micro_12x12';
 
         foreach ($labels as $label) {
             $code = $this->cleanText((string) ($label['code'] ?? ''));
             $shortCode = preg_replace('/^TJKT-/', '', $code) ?: $code;
             $displayCode = $useShortDisplay ? $shortCode : $code;
-            $header = $this->cleanText($this->headerText($label, compact: $this->resolveThermalPreset($preset) === 'flag_12'));
+            $header = $this->cleanText($this->headerText($label, $thermalPreset));
             $name = $this->cleanText((string) ($label['name'] ?? ''));
             $meta = $this->cleanText($this->metaText($label, $showLocation));
 
@@ -614,34 +623,40 @@ class PtouchLbxService
         float $topY,
         float $height,
         bool $bindDatabase = false,
+        ?int $maxCodeLen = null,
     ): void {
         $slotW = self::PRESET_GEOMETRY['micro_12x12']['slot_w'];
         $code = $this->cleanText((string) ($label['code'] ?? ''));
         $shortCode = preg_replace('/^TJKT-/', '', $code) ?: $code;
+        $qrMetrics = $this->resolveQrMetrics(max(strlen($code), (int) ($maxCodeLen ?? 0)), 20.5);
+        $qrSize = $qrMetrics['size'];
 
         $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.5, false);
 
-        $qrSize = 20.0;
         $qrOffsetX = round(($slotW - $qrSize) / 2, 1);
+        $qrOffsetY = $qrSize <= 20.5 ? 0.8 : 0.4;
         $this->addQrBarcode(
             $doc,
             $objects,
             $slotX + $qrOffsetX,
-            $topY + 1.0,
+            $topY + $qrOffsetY,
             $qrSize,
             $code,
-            $this->resolveQrCellSize($code, $qrSize),
+            $this->pt($qrMetrics['cell']),
             false,
             $bindDatabase ? 'F1' : null,
         );
+
+        $textOffsetY = $qrSize <= 20.5 ? 21.4 : 23.4;
+        $textHeight = $qrSize <= 20.5 ? 5.8 : 4.2;
 
         $this->addText(
             $doc,
             $objects,
             $slotX + 0.8,
-            $topY + 21.4,
+            $topY + $textOffsetY,
             $slotW - 1.6,
-            5.8,
+            $textHeight,
             $shortCode,
             fontName: 'Consolas',
             fontSizePt: 4.2,
@@ -652,7 +667,7 @@ class PtouchLbxService
     }
 
     /**
-     * Preset 2: XS Mini 40x12mm (Pita TZe 12mm Putih) — tepat 40.0mm, identik dengan preview web.
+     * Preset 2: XS Mini 40x12mm (Pita TZe 12mm Putih) — tepat 40.0mm, cellSize 0.8pt (2 dot 180 DPI), identik web.
      *
      * @param  array<string, mixed>  $label
      */
@@ -664,39 +679,44 @@ class PtouchLbxService
         float $topY,
         float $height,
         bool $bindDatabase = false,
+        ?int $maxCodeLen = null,
     ): void {
         $slotW = self::PRESET_GEOMETRY['mini_12']['slot_w'];
         $code = $this->cleanText((string) ($label['code'] ?? ''));
         $name = $this->cleanText((string) ($label['name'] ?? ''));
-        $header = $this->headerText($label);
+        $header = $this->headerText($label, 'mini_12');
 
-        $textX = $slotX + 28.2;
-        $textW = $slotW - 30.2;
+        $qrMetrics = $this->resolveQrMetrics(max(strlen($code), (int) ($maxCodeLen ?? 0)), 25.0);
+        $qrSize = $qrMetrics['size'];
+        $qrX = $slotX + ($qrSize <= 20.5 ? 2.4 : 1.4);
+        $qrY = round($topY + (($height - $qrSize) / 2), 1);
+
+        $textX = $slotX + 25.4;
+        $textW = $slotW - 27.6;
 
         // Bentuk (z-order bawah): bingkai luar + garis tipis bawah header (sama dengan web)
         $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.6, false);
-        $this->addRect($doc, $objects, $textX, $topY + 7.4, $textW, 0.5, 0.2, true);
+        $this->addRect($doc, $objects, $textX, $topY + 8.2, $textW, 0.5, 0.2, true);
 
-        $qrSize = 25.0;
         $this->addQrBarcode(
             $doc,
             $objects,
-            $slotX + 1.5,
-            $topY + 1.5,
+            $qrX,
+            $qrY,
             $qrSize,
             $code,
-            $this->resolveQrCellSize($code, $qrSize),
+            $this->pt($qrMetrics['cell']),
             false,
             $bindDatabase ? 'F1' : null,
         );
 
-        $this->addText($doc, $objects, $textX, $topY + 1.2, $textW, 5.8, $header, 'Segoe UI Black', 4.4, 900, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
-        $this->addText($doc, $objects, $textX, $topY + 8.6, $textW, 9.0, $code, 'Consolas', 6.2, 400, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
-        $this->addText($doc, $objects, $textX, $topY + 18.0, $textW, 8.4, $name, 'Segoe UI', 4.8, 700, 'LEFT', dbField: $bindDatabase ? 'F4' : null);
+        $this->addText($doc, $objects, $textX, $topY + 1.6, $textW, 6.0, $header, 'Segoe UI Black', 4.5, 900, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
+        $this->addText($doc, $objects, $textX, $topY + 9.4, $textW, 8.6, $code, 'Consolas', 6.4, 400, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
+        $this->addText($doc, $objects, $textX, $topY + 18.4, $textW, 7.8, $name, 'Segoe UI', 5.0, 700, 'LEFT', dbField: $bindDatabase ? 'F4' : null);
     }
 
     /**
-     * Preset 3: CF Cable Flag 72x12mm (Pita TZe 12mm Kuning) — tepat 72.0mm, sayap kanan cermin + garis putus-putus lipat.
+     * Preset 3: CF Cable Flag 72x12mm (Pita TZe 12mm Kuning) — tepat 72.0mm, cellSize 0.8pt, sayap kanan cermin + garis putus-putus lipat.
      *
      * @param  array<string, mixed>  $label
      */
@@ -708,6 +728,7 @@ class PtouchLbxService
         float $topY,
         float $height,
         bool $bindDatabase = false,
+        ?int $maxCodeLen = null,
     ): void {
         $slotW = self::PRESET_GEOMETRY['flag_12']['slot_w'];
         $wingW = 73.0;
@@ -715,7 +736,8 @@ class PtouchLbxService
 
         $code = $this->cleanText((string) ($label['code'] ?? ''));
         $name = $this->cleanText((string) ($label['name'] ?? ''));
-        $header = $this->headerText($label, compact: true);
+        $header = $this->headerText($label, 'flag_12');
+        $effectiveCodeLen = max(strlen($code), (int) ($maxCodeLen ?? 0));
 
         // Bentuk (z-order bawah): bingkai luar + 2 garis vertikal putus-putus zona lipat kabel
         $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.6, false);
@@ -728,13 +750,13 @@ class PtouchLbxService
         }
 
         // Sayap kiri: [QR] [Teks rata kiri]
-        $this->appendFlagWing($doc, $objects, $slotX, $topY, $wingW, $code, $name, $header, $bindDatabase, mirrored: false);
+        $this->appendFlagWing($doc, $objects, $slotX, $topY, $wingW, $height, $code, $name, $header, $effectiveCodeLen, $bindDatabase, mirrored: false);
 
         // Zona lipat tengah — teks statis identik web ("LIPAT KABEL")
         $this->addText($doc, $objects, $foldX + 1.5, $topY + 8.5, $foldW - 3.0, 11.0, 'LIPAT KABEL', 'Segoe UI', 4.5, 700, 'CENTER');
 
         // Sayap kanan (cermin identik web): [Teks rata kanan] [QR]
-        $this->appendFlagWing($doc, $objects, $foldX + $foldW, $topY, $wingW, $code, $name, $header, $bindDatabase, mirrored: true);
+        $this->appendFlagWing($doc, $objects, $foldX + $foldW, $topY, $wingW, $height, $code, $name, $header, $effectiveCodeLen, $bindDatabase, mirrored: true);
     }
 
     private function appendFlagWing(
@@ -743,38 +765,44 @@ class PtouchLbxService
         float $wingX,
         float $topY,
         float $wingW,
+        float $height,
         string $code,
         string $name,
         string $header,
+        int $effectiveCodeLen,
         bool $bindDatabase = false,
         bool $mirrored = false,
     ): void {
-        $qrSize = 25.0;
-        $qrX = $mirrored ? ($wingX + $wingW - $qrSize - 1.5) : ($wingX + 1.5);
-        $textX = $mirrored ? ($wingX + 1.5) : ($wingX + $qrSize + 2.8);
-        $textW = $wingW - $qrSize - 4.3;
+        $qrMetrics = $this->resolveQrMetrics($effectiveCodeLen, 25.0);
+        $qrSize = $qrMetrics['size'];
+        $qrPad = $qrSize <= 20.5 ? 1.8 : 1.2;
+        $qrY = round($topY + (($height - $qrSize) / 2), 1);
+
+        $qrX = $mirrored ? ($wingX + $wingW - $qrSize - $qrPad) : ($wingX + $qrPad);
+        $textX = $mirrored ? ($wingX + 1.6) : ($wingX + $qrPad + $qrSize + 1.8);
+        $textW = $wingW - ($qrPad + $qrSize + 1.8) - 1.6;
         $align = $mirrored ? 'RIGHT' : 'LEFT';
 
         $this->addQrBarcode(
             $doc,
             $objects,
             $qrX,
-            $topY + 1.5,
+            $qrY,
             $qrSize,
             $code,
-            $this->resolveQrCellSize($code, $qrSize),
+            $this->pt($qrMetrics['cell']),
             false,
             $bindDatabase ? 'F1' : null,
         );
 
-        $this->addText($doc, $objects, $textX, $topY + 2.0, $textW, 6.2, $header, 'Segoe UI Black', 3.9, 900, $align, dbField: $bindDatabase ? 'F3' : null);
-        $this->addText($doc, $objects, $textX, $topY + 9.2, $textW, 8.4, $code, 'Consolas', 5.2, 400, $align, dbField: $bindDatabase ? 'F2' : null);
-        $this->addText($doc, $objects, $textX, $topY + 18.2, $textW, 7.8, $name, 'Segoe UI', 4.2, 700, $align, dbField: $bindDatabase ? 'F4' : null);
+        $this->addText($doc, $objects, $textX, $topY + 1.8, $textW, 6.0, $header, 'Segoe UI Black', 4.0, 900, $align, dbField: $bindDatabase ? 'F3' : null);
+        $this->addText($doc, $objects, $textX, $topY + 9.0, $textW, 8.6, $code, 'Consolas', 5.4, 400, $align, dbField: $bindDatabase ? 'F2' : null);
+        $this->addText($doc, $objects, $textX, $topY + 18.2, $textW, 7.8, $name, 'Segoe UI', 4.4, 700, $align, dbField: $bindDatabase ? 'F4' : null);
     }
 
     /**
-     * Preset 4: M Sedang 55x24mm (Pita TZe 24mm Putih / Kuning) — tepat 55.0mm, QR besar 1.9pt,
-     * bobot huruf & tata letak identik preview web (Header Black 900 + garis bawah + Kode Consolas Regular 400 + Nama Bold 700).
+     * Preset 4: M Sedang 55x24mm (Pita TZe 24mm Putih / Kuning) — tepat 55.0mm, QR besar 1.6pt (4 dot 180 DPI),
+     * bobot huruf, jarak, & mode 3/4 baris identik dengan preview web.
      *
      * @param  array<string, mixed>  $label
      */
@@ -788,48 +816,54 @@ class PtouchLbxService
         bool $showLocation,
         bool $bindDatabase = false,
         string $metaFallback = '',
+        ?int $maxCodeLen = null,
     ): void {
         $slotW = self::PRESET_GEOMETRY['medium_24']['slot_w'];
         $code = $this->cleanText((string) ($label['code'] ?? ''));
         $name = $this->cleanText((string) ($label['name'] ?? ''));
-        $header = $this->headerText($label);
+        $header = $this->headerText($label, 'medium_24');
         $metaLine = $this->metaText($label, $showLocation);
         $renderMeta = $metaLine !== '' || ($bindDatabase && $metaFallback !== '');
         $displayMeta = $metaLine !== '' ? $metaLine : $metaFallback;
 
-        $textX = $slotX + 51.4;
-        $textW = $slotW - 54.4;
+        // QR Code besar proporsional memakai kelipatan dot 180 DPI (1.6pt -> 40.0pt utk V1 / 46.4pt utk V2)
+        $qrMetrics = $this->resolveQrMetrics(max(strlen($code), (int) ($maxCodeLen ?? 0)), 47.6);
+        $qrSize = $qrMetrics['size'];
+        $qrX = $slotX + ($qrSize <= 41.0 ? 4.4 : 2.0);
+        $qrY = round($topY + (($height - $qrSize) / 2), 1);
+
+        $textOffset = $qrSize <= 41.0 ? 48.2 : 50.4;
+        $textX = $slotX + $textOffset;
+        $textW = $slotW - $textOffset - 3.0;
 
         // Bentuk (z-order bawah): bingkai luar + garis pemisah tipis bawah header (sama seperti preview web)
         $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.7, false);
-        $underlineY = $renderMeta ? ($topY + 10.6) : ($topY + 13.8);
-        $this->addRect($doc, $objects, $textX, $underlineY, $textW, 0.8, 0.2, true);
+        $underlineY = $renderMeta ? ($topY + 11.0) : ($topY + 15.2);
+        $this->addRect($doc, $objects, $textX, $underlineY, $textW, 0.7, 0.2, true);
 
-        // QR Code besar proporsional memenuhi tinggi bingkai (cellSize 1.9pt utk kode <=14 byte)
-        $qrSize = 47.6;
         $this->addQrBarcode(
             $doc,
             $objects,
-            $slotX + 1.8,
-            $topY + 1.8,
+            $qrX,
+            $qrY,
             $qrSize,
             $code,
-            $this->resolveQrCellSize($code, $qrSize),
+            $this->pt($qrMetrics['cell']),
             false,
             $bindDatabase ? 'F1' : null,
         );
 
         if ($renderMeta) {
-            // Mode 4 baris (lokasi aktif atau S/N pabrik terisi)
-            $this->addText($doc, $objects, $textX, $topY + 3.0, $textW, 7.0, $header, 'Segoe UI Black', 5.6, 900, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
-            $this->addText($doc, $objects, $textX, $topY + 12.2, $textW, 9.4, $code, 'Consolas', 7.8, 400, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
-            $this->addText($doc, $objects, $textX, $topY + 22.2, $textW, 16.4, $name, 'Segoe UI', 6.0, 700, 'LEFT', autoLf: true, dbField: $bindDatabase ? 'F4' : null, vAlign: 'TOP');
-            $this->addText($doc, $objects, $textX, $topY + 39.4, $textW, 8.4, $displayMeta, 'Segoe UI', 5.0, 400, 'LEFT', dbField: $bindDatabase ? 'F5' : null);
+            // Mode 4 baris (hanya saat Tampilkan Lokasi di Stiker aktif)
+            $this->addText($doc, $objects, $textX, $topY + 2.8, $textW, 7.4, $header, 'Segoe UI Black', 5.8, 900, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
+            $this->addText($doc, $objects, $textX, $topY + 12.6, $textW, 9.8, $code, 'Consolas', 8.2, 400, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
+            $this->addText($doc, $objects, $textX, $topY + 23.0, $textW, 16.4, $name, 'Segoe UI', 6.2, 700, 'LEFT', autoLf: true, dbField: $bindDatabase ? 'F4' : null, vAlign: 'TOP');
+            $this->addText($doc, $objects, $textX, $topY + 40.2, $textW, 8.2, $displayMeta, 'Segoe UI', 5.2, 400, 'LEFT', dbField: $bindDatabase ? 'F5' : null);
         } else {
             // Mode 3 baris bersih identik preview web (terpusat vertikal sejajar QR)
-            $this->addText($doc, $objects, $textX, $topY + 5.8, $textW, 7.4, $header, 'Segoe UI Black', 5.8, 900, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
-            $this->addText($doc, $objects, $textX, $topY + 16.0, $textW, 9.8, $code, 'Consolas', 8.0, 400, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
-            $this->addText($doc, $objects, $textX, $topY + 26.6, $textW, 18.8, $name, 'Segoe UI', 6.2, 700, 'LEFT', autoLf: true, dbField: $bindDatabase ? 'F4' : null, vAlign: 'TOP');
+            $this->addText($doc, $objects, $textX, $topY + 6.0, $textW, 8.4, $header, 'Segoe UI Black', 6.2, 900, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
+            $this->addText($doc, $objects, $textX, $topY + 17.0, $textW, 10.6, $code, 'Consolas', 8.5, 400, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
+            $this->addText($doc, $objects, $textX, $topY + 28.6, $textW, 18.0, $name, 'Segoe UI', 6.6, 700, 'LEFT', autoLf: true, dbField: $bindDatabase ? 'F4' : null, vAlign: 'TOP');
         }
     }
 
@@ -904,7 +938,7 @@ class PtouchLbxService
         $barcodeStyle->setAttribute('protocol', 'QRCODE');
         $barcodeStyle->setAttribute('lengths', '48');
         $barcodeStyle->setAttribute('zeroFill', 'false');
-        $barcodeStyle->setAttribute('barWidth', '0.8pt');
+        $barcodeStyle->setAttribute('barWidth', $cellSizePt);
         $barcodeStyle->setAttribute('barRatio', '1:3');
         $barcodeStyle->setAttribute('humanReadable', 'false');
         $barcodeStyle->setAttribute('humanReadableAlignment', 'CENTER');
@@ -932,21 +966,31 @@ class PtouchLbxService
     }
 
     /**
-     * Hitung ukuran sel QR (`cellSize`) terbesar agar QR memenuhi kotak tanpa melampaui batas cetak.
-     * Brother P-touch selalu menambahkan quiet-zone 2 modul per sisi (+4 modul total).
+     * Hitung ukuran sel QR (`cellSize`) & kotak aktual pada grid thermal 180 DPI Brother PT-P750W.
+     *
+     * ATURAN KRITIS PT-P750W (180 DPI -> 1 dot = 0.4pt):
+     * Brother P-touch Editor 6 HANYA menerima `cellSize` kelipatan tepat 0.4pt (`0.8pt`, `1.2pt`, `1.6pt`).
+     * Nilai di luar grid (mis. `1pt` atau `1.9pt`) ditolak & direset otomatis ke default `1.2pt` Version 2
+     * (`34.8pt`), yang menyebabkan QR meluber keluar pada pita 12mm dan menyusut pada pita 24mm.
+     *
+     * @return array{cell: float, size: float}
      */
-    private function resolveQrCellSize(string $payload, float $boxPt): string
+    private function resolveQrMetrics(int $payloadLen, float $maxBoxPt): array
     {
-        $len = strlen($payload);
         $modules = match (true) {
-            $len <= 14 => 25, // QR Version 1 (21x21 + 4 quiet-zone)
-            $len <= 26 => 29, // QR Version 2 (25x25 + 4 quiet-zone)
-            default => 33,    // QR Version 3 (29x29 + 4 quiet-zone)
+            $payloadLen <= 14 => 25, // QR Version 1 (21x21 + 4 quiet-zone Brother)
+            $payloadLen <= 26 => 29, // QR Version 2 (25x25 + 4 quiet-zone Brother)
+            default => 33,           // QR Version 3 (29x29 + 4 quiet-zone Brother)
         };
 
-        $cellPt = max(0.6, floor(($boxPt / $modules) * 10) / 10);
+        foreach ([1.6, 1.2, 0.8] as $cell) {
+            $size = round($modules * $cell, 1);
+            if ($size <= $maxBoxPt) {
+                return ['cell' => $cell, 'size' => $size];
+            }
+        }
 
-        return $this->pt($cellPt);
+        return ['cell' => 0.8, 'size' => round($modules * 0.8, 1)];
     }
 
     private function addText(
@@ -1218,23 +1262,30 @@ class PtouchLbxService
     }
 
     /**
+     * Header stiker selaras 100% dengan preview web & kompatibel glif Segoe UI Black.
+     *
      * @param  array<string, mixed>  $label
      */
-    private function headerText(array $label, bool $compact = false): string
+    private function headerText(array $label, string $preset = 'medium_24'): string
     {
+        if ($preset !== 'medium_24') {
+            return 'INVENTARIS TJKT';
+        }
+
         if (($label['category_code'] ?? '') === 'KIT') {
-            return $compact ? 'KIT TJKT' : '* KIT CUSTOM - TJKT';
+            return 'KIT CUSTOM TJKT';
         }
 
         if (! empty($label['is_critical'])) {
-            return $compact ? '* KRITIS TJKT' : '* ALAT KRITIS - TJKT';
+            return 'INVENTARIS TJKT *';
         }
 
         return 'INVENTARIS TJKT';
     }
 
     /**
-     * Baris keterangan bawah (baris ke-4 opsional): hanya tampil jika lokasi diaktifkan atau unit punya S/N pabrik.
+     * Baris keterangan bawah (baris ke-4 opsional pada M 24mm):
+     * hanya tampil bila opsi "Tampilkan Lokasi di Stiker" aktif — persis seperti preview web.
      *
      * @param  array<string, mixed>  $label
      */
@@ -1242,10 +1293,6 @@ class PtouchLbxService
     {
         if ($showLocation && ! empty($label['meta'])) {
             return $this->cleanText((string) $label['meta']);
-        }
-
-        if (! empty($label['factory_sn'])) {
-            return 'S/N: '.$this->cleanText((string) $label['factory_sn']);
         }
 
         return '';

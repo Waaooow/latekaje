@@ -455,16 +455,46 @@ class Phase25PrintAndCatalogTest extends TestCase
                             $this->assertSame(mb_strlen($dataText, 'UTF-8'), $charLen, "charLen mismatch pada .lbxs {$presetKey}: {$dataText}");
                         }
 
-                        // Validasi keselarasan desain tiap preset dengan preview web (tanpa ganda, font/weight/garis/QR presisi)
+                        // Validasi keselarasan desain tiap preset dengan preview web (tanpa ganda, font/weight/garis/QR 180 DPI presisi, nol tabrakan QR-teks)
                         $xpath->registerNamespace('barcode', \App\Services\PtouchLbxService::NS_BARCODE);
+
+                        $qrBoxes = [];
+                        foreach ($xpath->query('//barcode:barcode') as $bcNode) {
+                            $bcStyle = $xpath->query('./pt:objectStyle', $bcNode)->item(0);
+                            $qrStyle = $xpath->query('./barcode:qrcodeStyle', $bcNode)->item(0);
+                            $cellVal = (float) rtrim((string) $qrStyle?->attributes?->getNamedItem('cellSize')?->nodeValue, 'pt');
+                            // Wajib kelipatan 0.4pt (grid 180 DPI PT-P750W: 0.8pt / 1.2pt / 1.6pt) agar P-touch Editor 6 tidak fallback 1.2pt V2!
+                            $this->assertContains($cellVal, [0.8, 1.2, 1.6], "cellSize {$cellVal}pt pada {$presetKey} bukan kelipatan dot 0.4pt PT-P750W");
+
+                            $bx = (float) rtrim((string) $bcStyle?->attributes?->getNamedItem('x')?->nodeValue, 'pt');
+                            $by = (float) rtrim((string) $bcStyle?->attributes?->getNamedItem('y')?->nodeValue, 'pt');
+                            $bw = (float) rtrim((string) $bcStyle?->attributes?->getNamedItem('width')?->nodeValue, 'pt');
+                            $bh = (float) rtrim((string) $bcStyle?->attributes?->getNamedItem('height')?->nodeValue, 'pt');
+                            $qrBoxes[] = ['x1' => $bx, 'y1' => $by, 'x2' => $bx + $bw, 'y2' => $by + $bh];
+                        }
+
+                        // Pastikan tidak ada kotak teks yang bertabrakan dengan kotak QR
+                        foreach ($xpath->query('//text:text/pt:objectStyle') as $txtStyle) {
+                            $tx = (float) rtrim((string) $txtStyle->attributes?->getNamedItem('x')?->nodeValue, 'pt');
+                            $ty = (float) rtrim((string) $txtStyle->attributes?->getNamedItem('y')?->nodeValue, 'pt');
+                            $tw = (float) rtrim((string) $txtStyle->attributes?->getNamedItem('width')?->nodeValue, 'pt');
+                            $th = (float) rtrim((string) $txtStyle->attributes?->getNamedItem('height')?->nodeValue, 'pt');
+                            foreach ($qrBoxes as $qb) {
+                                $overlaps = ($tx < $qb['x2'] - 0.1) && ($tx + $tw > $qb['x1'] + 0.1)
+                                    && ($ty < $qb['y2'] - 0.1) && ($ty + $th > $qb['y1'] + 0.1);
+                                $this->assertFalse($overlaps, "Teks menabrak kotak QR pada preset {$presetKey}");
+                            }
+                        }
+
                         if ($expect['resolved'] === 'micro_12x12') {
                             $this->assertSame(1, $xpath->query('//barcode:barcode')->length, 'micro_12x12 .lbxs wajib hanya 1 QR (tidak ganda)');
                             $this->assertSame(1, $xpath->query('//text:text')->length, 'micro_12x12 .lbxs wajib hanya 1 teks kode (tidak ganda)');
+                            $this->assertStringContainsString('cellSize="0.8pt"', $labelXml);
                             $this->assertStringContainsString('weight="700"', $labelXml);
                         }
 
                         if ($expect['resolved'] === 'mini_12') {
-                            $this->assertStringContainsString('cellSize="1pt"', $labelXml);
+                            $this->assertStringContainsString('cellSize="0.8pt"', $labelXml);
                             $this->assertStringContainsString('name="Segoe UI Black"', $labelXml);
                             $this->assertStringContainsString('weight="900"', $labelXml);
                             $this->assertStringContainsString('weight="400"', $labelXml);
@@ -475,12 +505,12 @@ class Phase25PrintAndCatalogTest extends TestCase
                             $this->assertStringContainsString('LIPAT KABEL', $labelXml);
                             $this->assertStringNotContainsString('LIPAT DI KABEL', $labelXml);
                             $this->assertStringContainsString('horizontalAlignment="RIGHT"', $labelXml);
-                            $this->assertStringContainsString('cellSize="1pt"', $labelXml);
+                            $this->assertStringContainsString('cellSize="0.8pt"', $labelXml);
                         }
 
                         if ($expect['resolved'] === 'medium_24') {
                             $this->assertStringNotContainsString('effect="OUTLINE"', $labelXml);
-                            $this->assertStringContainsString('cellSize="1.9pt"', $labelXml);
+                            $this->assertStringContainsString('cellSize="1.6pt"', $labelXml);
                             $this->assertStringContainsString('name="Segoe UI Black"', $labelXml);
                             $this->assertStringContainsString('weight="900"', $labelXml);
                             $this->assertStringContainsString('weight="400"', $labelXml);
@@ -488,8 +518,8 @@ class Phase25PrintAndCatalogTest extends TestCase
                             $this->assertStringContainsString('verticalAlignment="TOP"', $labelXml);
                             $this->assertStringNotContainsString('Katalog:', $labelXml);
                             $this->assertStringNotContainsString('Katalog:', $csvData);
-                            $this->assertStringContainsString('S/N: SN-IOT-', $labelXml);
-                            $this->assertStringContainsString('dbMergeFieldStyleName="F5"', $labelXml);
+                            // Saat show_location=0, mode 3 baris bersih identik web (tanpa F5 / S/N)
+                            $this->assertStringNotContainsString('dbMergeFieldStyleName="F5"', $labelXml);
                         }
 
                         $propDom = new \DOMDocument;
@@ -500,7 +530,7 @@ class Phase25PrintAndCatalogTest extends TestCase
                     }
                 }
 
-                // Opsi show_location=0 pada unit tanpa S/N pabrik -> mode 3 baris bersih identik preview web (tanpa F5/Katalog)
+                // Opsi show_location=0 -> mode 3 baris bersih identik preview web (tanpa F5/Katalog, cellSize 1.6pt)
                 $unitNoSn = AssetItem::create([
                     'asset_id' => $sensorAsset->id,
                     'nomor_seri_atau_qr' => 'TJKT-IOT-8803',
@@ -532,8 +562,8 @@ class Phase25PrintAndCatalogTest extends TestCase
                     $this->assertStringNotContainsString('dbMergeFieldStyleName="F5"', $xmlClean);
                     $this->assertStringNotContainsString('Katalog:', $xmlClean);
                     $this->assertStringNotContainsString('Box Sensor 3', $xmlClean);
-                    $this->assertStringContainsString('height="18.8pt"', $xmlClean);
-                    $this->assertStringContainsString('cellSize="1.9pt"', $xmlClean);
+                    $this->assertStringContainsString('height="18pt"', $xmlClean);
+                    $this->assertStringContainsString('cellSize="1.6pt"', $xmlClean);
                     $this->assertStringContainsString('verticalAlignment="TOP"', $xmlClean);
                     $this->assertStringEndsWith(',""'."\r\n", $csvClean);
                 } finally {

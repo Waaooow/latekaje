@@ -77,6 +77,12 @@ class CreateLoan extends Page
             $this->borrowerName = (string) ($member?->name ?? $user->name);
             $this->group = (string) ($member?->group ?? '');
         }
+
+        // Dukungan tombol cepat "Pinjam Alat Ini" dari halaman Cek Alat (Scan QR)
+        $preScan = trim((string) request()->query('scan', ''));
+        if ($preScan !== '') {
+            $this->scanCode($preScan);
+        }
     }
 
     public function getIsLockedBorrowerProperty(): bool

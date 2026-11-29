@@ -2,13 +2,21 @@
 
 namespace Tests\Feature;
 
+use App\Filament\Pages\ScanLookup;
 use App\Filament\Resources\Loans\Pages\CreateLoan;
 use App\Filament\Resources\Members\MemberResource;
 use App\Filament\Resources\UserResource\Pages\CreateUser;
 use App\Filament\Resources\UserResource\Pages\EditUser;
 use App\Filament\Resources\UserResource\UserResource;
 use App\Models\ActivityLog;
+use App\Models\Asset;
+use App\Models\AssetCategory;
+use App\Models\AssetItem;
+use App\Models\BulkStock;
 use App\Models\Group;
+use App\Models\Kit;
+use App\Models\KitItem;
+use App\Models\Location;
 use App\Models\Member;
 use App\Models\User;
 use App\Services\MemberAccountSync;
@@ -244,6 +252,100 @@ class UnifiedAccountManagementTest extends TestCase
         } finally {
             $kkk->delete();
             $toolman->delete();
+        }
+    }
+
+    public function test_scan_lookup_resolves_unit_micro_code_kit_bulk_and_enforces_privacy(): void
+    {
+        $kkk = User::updateOrCreate(
+            ['email' => 'uam-scan-kkk@smkw9jepara.sch.id'],
+            ['name' => 'KKK Scan Lookup', 'password' => 'secret1234', 'role' => 'admin', 'is_active' => true, 'must_change_password' => false],
+        );
+        $borrower = User::updateOrCreate(
+            ['email' => 'uam-scan-usr@smkw9jepara.sch.id'],
+            ['name' => 'Siswa Scan Lookup', 'code' => 'UAMSCN01', 'password' => 'secret1234', 'role' => 'users', 'is_active' => true, 'must_change_password' => false],
+        );
+
+        $gudang = Location::where('key', 'gudang')->firstOrFail();
+        $iotCat = AssetCategory::where('code', 'IOT')->firstOrFail();
+        $kblCat = AssetCategory::where('code', 'KBL')->firstOrFail();
+
+        $sensorAsset = Asset::create([
+            'category_id' => $iotCat->id,
+            'nama_alat' => 'Sensor DHT22 Uji Lookup',
+            'spesifikasi' => '3.3V-5V Digital Temp & Humidity',
+            'tracking_mode' => Asset::MODE_SERIALIZED,
+            'requires_approval' => false,
+        ]);
+        $cableAsset = Asset::create([
+            'category_id' => $kblCat->id,
+            'nama_alat' => 'Patchcord Uji Lookup',
+            'spesifikasi' => 'UTP Cat6 1m',
+            'tracking_mode' => Asset::MODE_BULK_RETURNABLE,
+        ]);
+
+        $unit = AssetItem::create([
+            'asset_id' => $sensorAsset->id,
+            'nomor_seri_atau_qr' => 'TJKT-IOT-7766',
+            'serial_number_pabrik' => 'SN-DHT-7766',
+            'kondisi' => 'baik',
+            'status' => AssetItem::STATUS_AVAILABLE,
+            'location_id' => $gudang->id,
+            'storage_spot' => 'Box Sensor 7',
+            'purchase_price' => 45000,
+        ]);
+        $bulk = BulkStock::create([
+            'asset_id' => $cableAsset->id,
+            'container_qr' => 'TJKT-KBL-7766',
+            'label' => 'Box Patchcord Lookup',
+            'location_id' => $gudang->id,
+            'total_qty' => 8,
+            'available_qty' => 8,
+            'borrowed_qty' => 0,
+        ]);
+        $kit = Kit::create([
+            'name' => 'Kit IoT Lookup',
+            'location_id' => $gudang->id,
+            'is_active' => true,
+        ]);
+        $kit->items()->create(['item_type' => KitItem::TYPE_UNIT, 'asset_item_id' => $unit->id, 'quantity' => 1]);
+        $kit->items()->create(['item_type' => KitItem::TYPE_BULK, 'bulk_stock_id' => $bulk->id, 'quantity' => 2]);
+
+        try {
+            // 1. Peminjam bisa cek unit via kode pendek stiker Micro 12x12mm (IOT-7766), TIDAK melihat harga perolehan
+            $this->actingAs($borrower);
+            $this->get('/admin/scan-lookup?code=IOT-7766')
+                ->assertOk()
+                ->assertSee('Sensor DHT22 Uji Lookup')
+                ->assertSee('3.3V-5V Digital Temp & Humidity')
+                ->assertDontSee('Harga Perolehan')
+                ->assertDontSee('45.000');
+
+            // 2. Peminjam bisa cek Kit & Wadah Massal via Livewire lookupCode
+            Livewire::test(ScanLookup::class)
+                ->call('lookupCode', $kit->code)
+                ->assertSee('Kit IoT Lookup')
+                ->assertSee('TJKT-IOT-7766')
+                ->call('lookupCode', $bulk->container_qr)
+                ->assertSee('Box Patchcord Lookup')
+                ->assertSee('8 pcs');
+
+            // 3. KKK melihat harga perolehan & detail finansial pada unit
+            $this->flushSession();
+            $this->actingAs($kkk)
+                ->get('/admin/scan-lookup?code=TJKT-IOT-7766')
+                ->assertOk()
+                ->assertSee('Harga Perolehan')
+                ->assertSee('45.000');
+        } finally {
+            ActivityLog::where('subject_type', 'Kit')->where('subject_id', $kit->id)->delete();
+            $kit->delete();
+            $bulk->delete();
+            $unit->delete();
+            $sensorAsset->delete();
+            $cableAsset->delete();
+            $kkk->delete();
+            $borrower->delete();
         }
     }
 }

@@ -202,7 +202,7 @@ class AboutApp extends Page
                 [
                     'num' => '01',
                     'title' => 'Pinjam Alat Mandiri via Kamera HP',
-                    'desc' => 'Buka Peminjaman → Pinjam Alat, arahkan kamera HP ke QR Unit, Kit Custom (1× Scan), atau Wadah Massal. Tanpa PIN 6 digit — alat rutin langsung aktif, alat kritis/PJBL menunggu ACC KKK/Toolman.',
+                    'desc' => 'Buka Peminjaman → Pinjam Alat, arahkan kamera HP ke QR Unit, Kit Custom (1× Scan), atau Wadah Massal. Alat rutin langsung aktif; alat kritis/PJBL menunggu ACC KKK/Toolman.',
                 ],
                 [
                     'num' => '02',

@@ -99,7 +99,7 @@
                     <h3 class="lk-card-title">Tata Tertib Peminjaman TJKT</h3>
                     <ul class="lk-about-steps" style="list-style: disc;">
                         <li><strong>Jaga kerahasiaan akun:</strong> segera ganti password awal (<code>DDMMYYYY</code>) dan jangan meminjamkan akun ke orang lain karena tanggung jawab alat melekat pada akun peminjam.</li>
-                        <li><strong>Pengembalian tanpa PIN 6 digit:</strong> cukup scan ulang QR alat/kit dan ambil foto bukti langsung dari kamera HP — simpan alat di meja Gudang TJKT agar segera diverifikasi Toolman.</li>
+                        <li><strong>Alur pengembalian mandiri:</strong> cukup scan ulang QR alat/kit dan ambil foto bukti langsung dari kamera HP — letakkan alat di meja Gudang TJKT agar segera diverifikasi Toolman.</li>
                         <li><strong>Laporkan bila alat bermasalah:</strong> jika perangkat rusak atau kelengkapan kurang, pilih kondisi <em>Rusak</em> dan tulis catatannya saat pengembalian agar segera diperbaiki teknisi.</li>
                         <li><strong>Lupa password?</strong> Hubungi Toolman di Gudang TJKT atau KKK untuk mereset password awal akun Anda.</li>
                     </ul>

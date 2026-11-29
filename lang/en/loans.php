@@ -40,7 +40,7 @@ return [
     'return_modal_heading' => 'Return Tool',
     'action_force_close' => 'Force Close',
     'force_close_heading' => 'Force Close Loan',
-    'force_close_desc' => 'Loan is closed immediately without QR/PIN verification. Received by you as superadmin.',
+    'force_close_desc' => 'Loan is closed immediately without QR verification. Received by you as superadmin.',
     'force_closed_title' => 'Loan force-closed',
     'scan_retry' => 'Rescan',
     'camera_off' => 'Turn Camera Off',

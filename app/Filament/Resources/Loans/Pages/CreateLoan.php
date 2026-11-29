@@ -480,7 +480,7 @@ class CreateLoan extends Page
         } else {
             Notification::make()
                 ->title("Peminjaman {$loan->displayCode()} tercatat ({$loan->items->count()} item)")
-                ->body("Peminjam: {$loan->borrower_name} ({$loan->group}). Tidak perlu PIN 6 digit — cukup scan QR saat pengembalian.")
+                ->body("Peminjam: {$loan->borrower_name} ({$loan->group}). Saat mengembalikan, cukup scan ulang QR alat/kit.")
                 ->success()
                 ->send();
         }

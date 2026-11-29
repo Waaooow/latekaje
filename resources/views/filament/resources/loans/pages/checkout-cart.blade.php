@@ -51,7 +51,7 @@
                             Scan beruntun <strong>Unit Satuan</strong>, <strong>Kit Custom (1× Scan)</strong>, atau <strong>Wadah Massal</strong> dengan USB Scanner (Enter otomatis) atau Kamera HP.
                         </p>
                     </div>
-                    <span class="lk-pill lk-pill-info">Tanpa PIN 6 Digit</span>
+                    <span class="lk-pill lk-pill-info">USB Scanner &amp; Kamera HP</span>
                 </div>
 
                 <div class="lk-scan-bar">
@@ -359,7 +359,7 @@
                 @else
                     <div class="lk-alert lk-alert-success">
                         <strong>✓ Alat Rutin Harian — Langsung Aktif.</strong><br>
-                        Tanpa perlu PIN 6 digit & tanpa menunggu ACC.
+                        Langsung berstatus Dipinjam tanpa menunggu ACC.
                     </div>
                 @endif
 

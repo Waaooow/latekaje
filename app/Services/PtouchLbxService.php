@@ -268,8 +268,11 @@ class PtouchLbxService
         $orderedLabels = $labels->values();
         $sampleLabel = $this->firstOrFallbackLabel($orderedLabels);
         $innerLbxName = "ptouch-tjkt-{$thermalPreset}.lbx";
+        $batchMetaSample = (string) ($orderedLabels
+            ->map(fn (array $label): string => $this->metaText($label, $showLocation))
+            ->first(fn (string $meta): bool => $meta !== '') ?? '');
 
-        $labelXml = $this->buildLbxsLabelXml($sampleLabel, $thermalPreset, $showLocation);
+        $labelXml = $this->buildLbxsLabelXml($sampleLabel, $thermalPreset, $showLocation, $batchMetaSample);
         $propXml = $this->buildPropXml();
         $innerLbxBinary = $this->packZipEntries([
             'label.xml' => $labelXml,
@@ -347,8 +350,12 @@ class PtouchLbxService
      *
      * @param  array<string, mixed>  $sampleLabel
      */
-    public function buildLbxsLabelXml(array $sampleLabel, string $preset, bool $showLocation = false): string
-    {
+    public function buildLbxsLabelXml(
+        array $sampleLabel,
+        string $preset,
+        bool $showLocation = false,
+        ?string $batchMetaSample = null,
+    ): string {
         $this->objectSeq = 0;
 
         $thermalPreset = $this->resolveThermalPreset($preset);
@@ -359,6 +366,7 @@ class PtouchLbxService
         $contentWidthPt = $thermalPreset === 'micro_12x12' ? 59.6 : $geom['slot_w'];
         $totalHeightPt = round((self::MARGIN_EDGE_PT * 2) + $contentWidthPt, 1);
         $paperColor = $this->resolvePaperColor($thermalPreset, $sampleLabel);
+        $resolvedMetaSample = $batchMetaSample ?? $this->metaText($sampleLabel, $showLocation);
 
         [$doc, $root, $objects] = $this->createBaseLabelDocument($tape, $contentWidthPt, $totalHeightPt, $paperColor);
 
@@ -370,7 +378,7 @@ class PtouchLbxService
             match ($thermalPreset) {
                 'mini_12' => $this->appendMiniSticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], true),
                 'flag_12' => $this->appendFlagSticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], true),
-                default => $this->appendMedium24Sticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], $showLocation, true),
+                default => $this->appendMedium24Sticker($doc, $objects, $sampleLabel, $slotX, (float) $tape['bgY'], (float) $tape['bgH'], $showLocation, true, $resolvedMetaSample),
             };
         }
 
@@ -387,7 +395,7 @@ class PtouchLbxService
      * - F2: DISPLAY_CODE (kode pendek untuk Micro 12x12mm atau kode penuh untuk preset lain)
      * - F3: HEADER (INVENTARIS TJKT / Alat Kritis / Kit Custom)
      * - F4: NAMA_ALAT
-     * - F5: META_INFO (lokasi jika diaktifkan, atau S/N / kode katalog / tahun)
+     * - F5: META_INFO (lokasi jika diaktifkan, atau S/N pabrik bila ada; kosong jika tidak perlu)
      *
      * @param  Collection<int, array<string, mixed>>  $labels
      */
@@ -403,9 +411,6 @@ class PtouchLbxService
             $header = $this->cleanText($this->headerText($label, compact: $this->resolveThermalPreset($preset) === 'flag_12'));
             $name = $this->cleanText((string) ($label['name'] ?? ''));
             $meta = $this->cleanText($this->metaText($label, $showLocation));
-            if ($meta === '') {
-                $meta = '-';
-            }
 
             $row = [$code, $displayCode, $header, $name, $meta];
             $quoted = array_map(
@@ -689,15 +694,17 @@ class PtouchLbxService
         $name = $this->cleanText((string) ($label['name'] ?? ''));
         $header = $this->headerText($label);
 
-        $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.5, false);
-        $this->addQrBarcode($doc, $objects, $slotX + 2.0, $topY + 2.0, 24.0, $code, '0.8pt', false, $bindDatabase ? 'F1' : null);
-
         $textX = $slotX + 28.0;
         $textW = $slotW - 30.0;
 
-        $this->addText($doc, $objects, $textX, $topY + 1.0, $textW, 6.4, $header, 'Arial', 4.8, true, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
-        $this->addText($doc, $objects, $textX, $topY + 8.0, $textW, 9.6, $code, 'Consolas', 7.2, true, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
-        $this->addText($doc, $objects, $textX, $topY + 18.0, $textW, 8.6, $name, 'Helsinki Narrow', 5.8, true, 'LEFT', dbField: $bindDatabase ? 'F4' : null);
+        $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.5, false);
+        // Garis tipis bawah header (seragam dengan preview web)
+        $this->addRect($doc, $objects, $textX, $topY + 7.4, $textW, 0.5, 0.2, true);
+        $this->addQrBarcode($doc, $objects, $slotX + 2.0, $topY + 2.0, 24.0, $code, '0.8pt', false, $bindDatabase ? 'F1' : null);
+
+        $this->addText($doc, $objects, $textX, $topY + 1.0, $textW, 6.0, $header, 'Arial', 4.8, true, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
+        $this->addText($doc, $objects, $textX, $topY + 8.6, $textW, 9.2, $code, 'Consolas', 7.0, true, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
+        $this->addText($doc, $objects, $textX, $topY + 18.2, $textW, 8.4, $name, 'Helsinki Narrow', 5.8, true, 'LEFT', dbField: $bindDatabase ? 'F4' : null);
     }
 
     /**
@@ -758,7 +765,8 @@ class PtouchLbxService
     }
 
     /**
-     * Preset 4: M Sedang 55x24mm (Pita TZe 24mm Putih / Kuning) — QR + badge header terbalik + Kode + Nama + Info Meta.
+     * Preset 4: M Sedang 55x24mm (Pita TZe 24mm Putih / Kuning) — selaras dengan preview web:
+     * QR di kiri + header teks hitam tebal rata kiri + garis tipis bawah + kode + nama alat 2 baris (+ meta opsional).
      *
      * @param  array<string, mixed>  $label
      */
@@ -771,45 +779,38 @@ class PtouchLbxService
         float $height,
         bool $showLocation,
         bool $bindDatabase = false,
+        string $metaFallback = '',
     ): void {
         $slotW = self::PRESET_GEOMETRY['medium_24']['slot_w'];
         $code = $this->cleanText((string) ($label['code'] ?? ''));
         $name = $this->cleanText((string) ($label['name'] ?? ''));
         $header = $this->headerText($label);
         $metaLine = $this->metaText($label, $showLocation);
-        if ($bindDatabase && $metaLine === '') {
-            $metaLine = '-';
-        }
-
-        $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.6, false);
-        $this->addQrBarcode($doc, $objects, $slotX + 3.0, $topY + 3.0, 45.0, $code, '1.6pt', false, $bindDatabase ? 'F1' : null);
+        $renderMeta = $metaLine !== '' || ($bindDatabase && $metaFallback !== '');
+        $displayMeta = $metaLine !== '' ? $metaLine : $metaFallback;
 
         $textX = $slotX + 51.0;
         $textW = $slotW - 54.0;
 
-        // Badge header hitam solid + teks OUTLINE terbalik (aturan monokrom P-touch)
-        $this->addRect($doc, $objects, $textX, $topY + 2.0, $textW, 9.6, 0.5, true);
-        $this->addText(
-            $doc,
-            $objects,
-            $textX + 2.0,
-            $topY + 2.3,
-            $textW - 4.0,
-            9.0,
-            $header,
-            fontName: 'Helsinki Narrow',
-            fontSizePt: 6.6,
-            bold: true,
-            align: 'CENTER',
-            dbField: $bindDatabase ? 'F3' : null,
-            inverted: true,
-        );
+        // Bentuk (z-order bawah): bingkai luar + garis pemisah tipis bawah header (sama seperti preview web)
+        $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.6, false);
+        $underlineY = $renderMeta ? ($topY + 10.6) : ($topY + 13.0);
+        $this->addRect($doc, $objects, $textX, $underlineY, $textW, 0.8, 0.2, true);
 
-        $this->addText($doc, $objects, $textX, $topY + 13.0, $textW, 12.2, $code, 'Consolas', 9.2, true, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
-        $this->addText($doc, $objects, $textX, $topY + 26.0, $textW, 12.6, $name, 'Helsinki Narrow', 7.4, true, 'LEFT', autoLf: true, dbField: $bindDatabase ? 'F4' : null);
+        // QR Code (tengah vertikal pada area cetak 51.2pt)
+        $this->addQrBarcode($doc, $objects, $slotX + 3.0, $topY + 3.1, 45.0, $code, '1.6pt', false, $bindDatabase ? 'F1' : null);
 
-        if ($metaLine !== '') {
-            $this->addText($doc, $objects, $textX, $topY + 39.4, $textW, 9.2, $metaLine, 'Arial', 5.8, false, 'LEFT', dbField: $bindDatabase ? 'F5' : null);
+        if ($renderMeta) {
+            // Mode 4 baris (lokasi aktif atau S/N pabrik terisi)
+            $this->addText($doc, $objects, $textX, $topY + 2.2, $textW, 8.0, $header, 'Arial', 6.5, true, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
+            $this->addText($doc, $objects, $textX, $topY + 12.2, $textW, 10.6, $code, 'Consolas', 8.8, true, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
+            $this->addText($doc, $objects, $textX, $topY + 23.4, $textW, 17.6, $name, 'Arial', 6.8, true, 'LEFT', autoLf: true, dbField: $bindDatabase ? 'F4' : null, vAlign: 'TOP');
+            $this->addText($doc, $objects, $textX, $topY + 41.6, $textW, 7.6, $displayMeta, 'Arial', 5.6, false, 'LEFT', dbField: $bindDatabase ? 'F5' : null);
+        } else {
+            // Mode 3 baris bersih (identik dengan preview web saat lokasi tidak ditampilkan & tanpa S/N pabrik)
+            $this->addText($doc, $objects, $textX, $topY + 4.2, $textW, 8.4, $header, 'Arial', 6.5, true, 'LEFT', dbField: $bindDatabase ? 'F3' : null);
+            $this->addText($doc, $objects, $textX, $topY + 15.0, $textW, 11.2, $code, 'Consolas', 8.8, true, 'LEFT', dbField: $bindDatabase ? 'F2' : null);
+            $this->addText($doc, $objects, $textX, $topY + 26.8, $textW, 20.6, $name, 'Arial', 7.0, true, 'LEFT', autoLf: true, dbField: $bindDatabase ? 'F4' : null, vAlign: 'TOP');
         }
     }
 
@@ -926,6 +927,7 @@ class PtouchLbxService
         bool $autoLf = false,
         ?string $dbField = null,
         bool $inverted = false,
+        string $vAlign = 'CENTER',
     ): void {
         $text = $this->cleanText($content);
         if ($text === '') {
@@ -964,7 +966,7 @@ class PtouchLbxService
 
         $textAlign = $doc->createElementNS(self::NS_TEXT, 'text:textAlign');
         $textAlign->setAttribute('horizontalAlignment', strtoupper($align));
-        $textAlign->setAttribute('verticalAlignment', 'CENTER');
+        $textAlign->setAttribute('verticalAlignment', strtoupper($vAlign));
         $textAlign->setAttribute('inLineAlignment', 'BASELINE');
         $textEl->appendChild($textAlign);
 
@@ -1195,6 +1197,8 @@ class PtouchLbxService
     }
 
     /**
+     * Baris keterangan bawah (baris ke-4 opsional): hanya tampil jika lokasi diaktifkan atau unit punya S/N pabrik.
+     *
      * @param  array<string, mixed>  $label
      */
     private function metaText(array $label, bool $showLocation): string
@@ -1205,14 +1209,6 @@ class PtouchLbxService
 
         if (! empty($label['factory_sn'])) {
             return 'S/N: '.$this->cleanText((string) $label['factory_sn']);
-        }
-
-        if (! empty($label['asset_code'])) {
-            return 'Katalog: '.$this->cleanText((string) $label['asset_code']);
-        }
-
-        if (! empty($label['year'])) {
-            return 'Th. '.$this->cleanText((string) $label['year']);
         }
 
         return '';

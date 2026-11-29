@@ -455,12 +455,63 @@ class Phase25PrintAndCatalogTest extends TestCase
                             $this->assertSame(mb_strlen($dataText, 'UTF-8'), $charLen, "charLen mismatch pada .lbxs {$presetKey}: {$dataText}");
                         }
 
+                        // Desain medium_24 selaras preview web: header polos tanpa kotak blok hitam OUTLINE, NAMA_ALAT rata atas 2 baris
+                        if ($expect['resolved'] === 'medium_24') {
+                            $this->assertStringNotContainsString('effect="OUTLINE"', $labelXml);
+                            $this->assertStringContainsString('verticalAlignment="TOP"', $labelXml);
+                            $this->assertStringNotContainsString('Katalog:', $labelXml);
+                            $this->assertStringNotContainsString('Katalog:', $csvData);
+                            $this->assertStringContainsString('S/N: SN-IOT-', $labelXml);
+                            $this->assertStringContainsString('dbMergeFieldStyleName="F5"', $labelXml);
+                        }
+
                         $propDom = new \DOMDocument;
                         $this->assertTrue($propDom->loadXML($propXml), "prop.xml .lbxs {$presetKey} tidak valid XML");
                     } finally {
                         @unlink($tmpLbxs);
                         @unlink($tmpInnerLbx);
                     }
+                }
+
+                // Opsi show_location=0 pada unit tanpa S/N pabrik -> mode 3 baris bersih identik preview web (tanpa F5/Katalog)
+                $unitNoSn = AssetItem::create([
+                    'asset_id' => $sensorAsset->id,
+                    'nomor_seri_atau_qr' => 'TJKT-IOT-8803',
+                    'serial_number_pabrik' => null,
+                    'kondisi' => 'baik',
+                    'status' => AssetItem::STATUS_AVAILABLE,
+                    'location_id' => $gudang->id,
+                    'storage_spot' => 'Box Sensor 3',
+                ]);
+                $tmpCleanLbxs = tempnam(sys_get_temp_dir(), 'ptouch_lbxs_clean_').'.lbxs';
+                $tmpCleanInner = tempnam(sys_get_temp_dir(), 'ptouch_lbxs_clean_in_').'.lbx';
+                try {
+                    $cleanRes = $this->get('/print-qr/export-ptouch-lbxs?ids='.$unitNoSn->id.'&preset=medium_24&show_location=0');
+                    $cleanRes->assertOk();
+                    file_put_contents($tmpCleanLbxs, $cleanRes->getContent());
+
+                    $zipClean = new \ZipArchive;
+                    $this->assertTrue($zipClean->open($tmpCleanLbxs) === true);
+                    $csvClean = (string) $zipClean->getFromName('Database.csv');
+                    file_put_contents($tmpCleanInner, (string) $zipClean->getFromName('ptouch-tjkt-medium_24.lbx'));
+                    $zipClean->close();
+
+                    $innerClean = new \ZipArchive;
+                    $this->assertTrue($innerClean->open($tmpCleanInner) === true);
+                    $xmlClean = (string) $innerClean->getFromName('label.xml');
+                    $innerClean->close();
+
+                    $this->assertStringNotContainsString('effect="OUTLINE"', $xmlClean);
+                    $this->assertStringNotContainsString('dbMergeFieldStyleName="F5"', $xmlClean);
+                    $this->assertStringNotContainsString('Katalog:', $xmlClean);
+                    $this->assertStringNotContainsString('Box Sensor 3', $xmlClean);
+                    $this->assertStringContainsString('height="20.6pt"', $xmlClean);
+                    $this->assertStringContainsString('verticalAlignment="TOP"', $xmlClean);
+                    $this->assertStringEndsWith(',""'."\r\n", $csvClean);
+                } finally {
+                    @unlink($tmpCleanLbxs);
+                    @unlink($tmpCleanInner);
+                    $unitNoSn->delete();
                 }
 
                 // Opsi show_location=1 menampilkan lokasi/rak di inner label.xml & Database.csv .lbxs

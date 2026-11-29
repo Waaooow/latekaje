@@ -2,11 +2,14 @@
 
 namespace App\Services;
 
+use App\Models\Asset;
 use App\Models\AssetItem;
 use App\Models\BulkStock;
 use App\Models\Consumable;
 use App\Models\ConsumableTransaction;
+use App\Models\KitItem;
 use App\Models\Loan;
+use App\Models\LoanItem;
 use App\Models\Procurement;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -194,6 +197,477 @@ class ProcurementService
                 'units_created' => $unitsCreated,
                 'bulk_added' => $bulkAdded,
                 'consumables_added' => $consumablesAdded,
+            ];
+        });
+    }
+
+    /**
+     * Ambil snapshot rincian Aset & BHP sebelum form edit disimpan agar perubahan dapat disinkronkan secara atomik.
+     *
+     * @return array{items: list<array<string, mixed>>, consumables: list<array<string, mixed>>}
+     */
+    public static function captureSnapshot(Procurement $procurement): array
+    {
+        $fresh = Procurement::with(['items.asset', 'consumableItems'])->findOrFail($procurement->getKey());
+
+        return [
+            'items' => $fresh->items->map(fn ($line): array => [
+                'asset_id' => (int) $line->asset_id,
+                'is_bulk' => (bool) ($line->asset?->isBulkReturnable() ?? false),
+                'location_id' => (int) $line->location_id,
+                'storage_spot' => filled($line->storage_spot) ? trim((string) $line->storage_spot) : null,
+                'quantity' => max(1, (int) $line->quantity),
+                'unit_price' => $line->unit_price,
+                'initial_condition' => (string) ($line->initial_condition ?: 'baik'),
+                'initial_status' => (string) ($line->initial_status ?: AssetItem::STATUS_AVAILABLE),
+                'serial_numbers_text' => (string) ($line->serial_numbers_text ?? ''),
+            ])->values()->all(),
+            'consumables' => $fresh->consumableItems->map(fn ($line): array => [
+                'consumable_id' => (int) $line->consumable_id,
+                'quantity' => max(1, (int) $line->quantity),
+                'unit_price' => $line->unit_price,
+                'notes' => (string) ($line->notes ?? ''),
+            ])->values()->all(),
+        ];
+    }
+
+    /**
+     * Sinkronisasi cerdas pasca-edit batch yang sudah digenerate (khusus KKK & Super Admin):
+     * - Harga, lokasi, rak, kondisi, & SN pabrik diperbarui langsung pada unit eksisting TANPA mengubah QR lama.
+     * - Penambahan qty/baris membuat unit/stok baru; pengurangan qty/hapus baris divalidasi aman (anti-hapus unit dipinjam/Kit).
+     *
+     * @param  array{items: list<array<string, mixed>>, consumables: list<array<string, mixed>>}  $previousSnapshot
+     * @return array{units_updated: int, units_created: int, units_deleted: int, bulk_delta: int, consumables_delta: int}
+     *
+     * @throws ValidationException
+     */
+    public static function syncGeneratedInventory(Procurement $procurement, array $previousSnapshot): array
+    {
+        return DB::transaction(function () use ($procurement, $previousSnapshot): array {
+            /** @var Procurement $locked */
+            $locked = Procurement::lockForUpdate()
+                ->with(['items.asset.category', 'consumableItems.consumable', 'fundingSource'])
+                ->findOrFail($procurement->getKey());
+
+            if (! $locked->isGenerated()) {
+                return [
+                    'units_updated' => 0,
+                    'units_created' => 0,
+                    'units_deleted' => 0,
+                    'bulk_delta' => 0,
+                    'consumables_delta' => 0,
+                ];
+            }
+
+            if ($locked->items->isEmpty() && $locked->consumableItems->isEmpty()) {
+                throw ValidationException::withMessages([
+                    'items' => 'Batch barang masuk wajib memiliki minimal 1 baris Aset atau Bahan Habis Pakai.',
+                ]);
+            }
+
+            $unitsUpdated = 0;
+            $unitsCreated = 0;
+            $unitsDeleted = 0;
+            $bulkDelta = 0;
+            $consumablesDelta = 0;
+
+            // 1. Sinkronisasi Aset Satuan (Serialized) per asset_id — menjaga kode QR lama tetap utuh
+            $oldSerializedIds = collect($previousSnapshot['items'] ?? [])
+                ->filter(fn (array $row): bool => empty($row['is_bulk']))
+                ->pluck('asset_id')
+                ->map(fn ($id): int => (int) $id);
+
+            $newSerializedIds = $locked->items
+                ->filter(fn ($line): bool => $line->asset !== null && ! $line->asset->isBulkReturnable())
+                ->pluck('asset_id')
+                ->map(fn ($id): int => (int) $id);
+
+            $allSerializedAssetIds = $oldSerializedIds->merge($newSerializedIds)->unique()->values();
+
+            foreach ($allSerializedAssetIds as $assetId) {
+                $asset = Asset::with('category')->find($assetId);
+                $existingUnits = AssetItem::query()
+                    ->where('procurement_id', $locked->id)
+                    ->where('asset_id', $assetId)
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get();
+
+                $oldSlots = [];
+                foreach (collect($previousSnapshot['items'] ?? [])->where('asset_id', $assetId) as $oldLine) {
+                    $oldQty = max(1, (int) ($oldLine['quantity'] ?? 1));
+                    $oldFactorySerials = collect(preg_split('/\r\n|\r|\n/', (string) ($oldLine['serial_numbers_text'] ?? '')))
+                        ->map(fn ($s) => trim((string) $s))
+                        ->filter()
+                        ->values()
+                        ->all();
+
+                    for ($idx = 0; $idx < $oldQty; $idx++) {
+                        $oldSlots[] = [
+                            'location_id' => (int) ($oldLine['location_id'] ?? 0),
+                            'storage_spot' => filled($oldLine['storage_spot'] ?? null) ? trim((string) $oldLine['storage_spot']) : null,
+                            'kondisi' => (string) (($oldLine['initial_condition'] ?? '') ?: 'baik'),
+                            'status' => (string) (($oldLine['initial_status'] ?? '') ?: AssetItem::STATUS_AVAILABLE),
+                            'purchase_price' => $oldLine['unit_price'] ?? null,
+                            'factory_sn' => $oldFactorySerials[$idx] ?? null,
+                        ];
+                    }
+                }
+
+                $targetSlots = [];
+                foreach ($locked->items->where('asset_id', $assetId) as $line) {
+                    $qty = max(1, (int) $line->quantity);
+                    $factorySerials = collect(preg_split('/\r\n|\r|\n/', (string) ($line->serial_numbers_text ?? '')))
+                        ->map(fn ($s) => trim((string) $s))
+                        ->filter()
+                        ->values()
+                        ->all();
+
+                    for ($idx = 0; $idx < $qty; $idx++) {
+                        $targetSlots[] = [
+                            'location_id' => (int) $line->location_id,
+                            'storage_spot' => filled($line->storage_spot) ? trim((string) $line->storage_spot) : null,
+                            'kondisi' => (string) ($line->initial_condition ?: 'baik'),
+                            'status' => (string) ($line->initial_status ?: AssetItem::STATUS_AVAILABLE),
+                            'purchase_price' => $line->unit_price,
+                            'factory_sn' => $factorySerials[$idx] ?? null,
+                        ];
+                    }
+                }
+
+                $existingCount = $existingUnits->count();
+                $targetCount = count($targetSlots);
+                $overlap = min($existingCount, $targetCount);
+
+                // 1a. Perbarui unit eksisting tanpa menyentuh kode QR (field-level diff agar mutasi/tiket kerusakan unit tidak tertimpa)
+                for ($i = 0; $i < $overlap; $i++) {
+                    /** @var AssetItem $unit */
+                    $unit = $existingUnits[$i];
+                    $slot = $targetSlots[$i];
+                    $oldSlot = $oldSlots[$i] ?? null;
+
+                    $unit->purchase_price = $slot['purchase_price'];
+
+                    if ($slot['factory_sn'] !== null) {
+                        $unit->serial_number_pabrik = $slot['factory_sn'];
+                    } elseif (($oldSlot['factory_sn'] ?? null) !== null) {
+                        $unit->serial_number_pabrik = null;
+                    }
+
+                    // Lindungi lokasi & status unit yang sedang dipinjam atau sudah afkir,
+                    // dan hanya perbarui kolom yang benar-benar berubah di batch.
+                    if (! in_array($unit->status, [AssetItem::STATUS_BORROWED, AssetItem::STATUS_RETIRED], true)) {
+                        if ($oldSlot === null || $slot['location_id'] !== $oldSlot['location_id']) {
+                            $unit->location_id = $slot['location_id'];
+                        }
+                        if ($oldSlot === null || $slot['storage_spot'] !== $oldSlot['storage_spot']) {
+                            $unit->storage_spot = $slot['storage_spot'];
+                        }
+                        if ($oldSlot === null || $slot['kondisi'] !== $oldSlot['kondisi']) {
+                            $unit->kondisi = $slot['kondisi'];
+                        }
+                        if ($oldSlot === null || $slot['status'] !== $oldSlot['status']) {
+                            $unit->status = $slot['status'];
+                        }
+                    }
+
+                    if ($unit->isDirty()) {
+                        $unit->save();
+                        $unitsUpdated++;
+                    }
+                }
+
+                // 1b. Buat unit tambahan bila jumlah bertambah atau baris aset baru ditambahkan
+                if ($targetCount > $existingCount && $asset !== null) {
+                    for ($i = $existingCount; $i < $targetCount; $i++) {
+                        $slot = $targetSlots[$i];
+                        $created = AssetItemService::bulkCreate(
+                            asset: $asset,
+                            qty: 1,
+                            locationId: $slot['location_id'],
+                            kondisi: $slot['kondisi'],
+                            status: $slot['status'],
+                            serials: [],
+                            storageSpot: $slot['storage_spot'],
+                            procurementId: $locked->id,
+                            purchasePrice: $slot['purchase_price'],
+                            factorySerials: $slot['factory_sn'] !== null ? [$slot['factory_sn']] : [],
+                        );
+                        $unitsCreated += $created->count();
+                    }
+                }
+
+                // 1c. Hapus unit berlebih dari urutan terbaru bila jumlah dikurangi / baris dihapus (dengan guard ketat)
+                if ($targetCount < $existingCount) {
+                    $toRemove = $existingCount - $targetCount;
+                    $unitIds = $existingUnits->pluck('id')->all();
+
+                    $activeLoanIds = Loan::query()
+                        ->whereIn('asset_item_id', $unitIds)
+                        ->whereIn('status', ['aktif', 'menunggu_acc', 'menunggu_verifikasi'])
+                        ->pluck('asset_item_id')
+                        ->all();
+
+                    $activeLoanItemIds = LoanItem::query()
+                        ->whereIn('asset_item_id', $unitIds)
+                        ->whereHas('loan', fn ($q) => $q->whereIn('status', ['aktif', 'menunggu_acc', 'menunggu_verifikasi']))
+                        ->pluck('asset_item_id')
+                        ->all();
+
+                    $kitUnitIds = KitItem::query()
+                        ->whereIn('asset_item_id', $unitIds)
+                        ->pluck('asset_item_id')
+                        ->all();
+
+                    $parentWithExternalChildIds = AssetItem::query()
+                        ->whereIn('parent_asset_item_id', $unitIds)
+                        ->whereNotIn('id', $unitIds)
+                        ->pluck('parent_asset_item_id')
+                        ->all();
+
+                    $protectedIds = array_unique(array_merge(
+                        $activeLoanIds,
+                        $activeLoanItemIds,
+                        $kitUnitIds,
+                        $parentWithExternalChildIds,
+                    ));
+
+                    $removable = $existingUnits
+                        ->reverse()
+                        ->filter(fn (AssetItem $u): bool => $u->status !== AssetItem::STATUS_BORROWED
+                            && ! in_array($u->id, $protectedIds, true))
+                        ->values();
+
+                    if ($removable->count() < $toRemove) {
+                        $assetName = $asset?->nama_alat ?? "Aset #{$assetId}";
+                        throw ValidationException::withMessages([
+                            'items' => "Tidak dapat mengurangi jumlah '{$assetName}' dari {$existingCount} menjadi {$targetCount} karena sebagian unit sedang dipinjam, tergabung dalam Kit Custom, atau terpasang komponen eksternal.",
+                        ]);
+                    }
+
+                    $deleteIds = $removable->take($toRemove)->pluck('id')->all();
+                    AssetItem::whereIn('parent_asset_item_id', $deleteIds)->update(['parent_asset_item_id' => null]);
+                    $unitsDeleted += AssetItem::whereIn('id', $deleteIds)->delete();
+                }
+            }
+
+            // 2. Sinkronisasi Wadah Pinjam Massal (bulk_stocks) berdasarkan selisih qty per bucket
+            $oldBulkMap = [];
+            foreach (($previousSnapshot['items'] ?? []) as $row) {
+                if (empty($row['is_bulk'])) {
+                    continue;
+                }
+                $isDamaged = in_array((string) ($row['initial_condition'] ?? 'baik'), ['rusak', 'rusak_total'], true);
+                $spot = filled($row['storage_spot'] ?? null) ? trim((string) $row['storage_spot']) : null;
+                $key = "{$row['asset_id']}|{$row['location_id']}|".($spot ?? '').'|'.($isDamaged ? '1' : '0');
+                $oldBulkMap[$key] = [
+                    'asset_id' => (int) $row['asset_id'],
+                    'location_id' => (int) $row['location_id'],
+                    'storage_spot' => $spot,
+                    'is_damaged' => $isDamaged,
+                    'qty' => ($oldBulkMap[$key]['qty'] ?? 0) + max(1, (int) $row['quantity']),
+                ];
+            }
+
+            $newBulkMap = [];
+            foreach ($locked->items as $line) {
+                $asset = $line->asset;
+                if (! $asset || ! $asset->isBulkReturnable()) {
+                    continue;
+                }
+                $isDamaged = in_array((string) ($line->initial_condition ?: 'baik'), ['rusak', 'rusak_total'], true);
+                $spot = filled($line->storage_spot) ? trim((string) $line->storage_spot) : null;
+                $key = "{$asset->id}|{$line->location_id}|".($spot ?? '').'|'.($isDamaged ? '1' : '0');
+                $newBulkMap[$key] = [
+                    'asset_id' => (int) $asset->id,
+                    'location_id' => (int) $line->location_id,
+                    'storage_spot' => $spot,
+                    'is_damaged' => $isDamaged,
+                    'qty' => ($newBulkMap[$key]['qty'] ?? 0) + max(1, (int) $line->quantity),
+                ];
+            }
+
+            $allBulkKeys = array_unique(array_merge(array_keys($oldBulkMap), array_keys($newBulkMap)));
+            foreach ($allBulkKeys as $key) {
+                $meta = $newBulkMap[$key] ?? $oldBulkMap[$key];
+                $delta = (int) ($newBulkMap[$key]['qty'] ?? 0) - (int) ($oldBulkMap[$key]['qty'] ?? 0);
+                if ($delta === 0) {
+                    continue;
+                }
+
+                $asset = Asset::with('category')->find($meta['asset_id']);
+                $spot = $meta['storage_spot'];
+
+                $bulk = BulkStock::query()
+                    ->where('asset_id', $meta['asset_id'])
+                    ->where('location_id', $meta['location_id'])
+                    ->where(function ($q) use ($spot): void {
+                        if ($spot === null) {
+                            $q->whereNull('storage_spot');
+                        } else {
+                            $q->where('storage_spot', $spot);
+                        }
+                    })
+                    ->lockForUpdate()
+                    ->first();
+
+                if ($delta > 0) {
+                    if (! $bulk && $asset) {
+                        $bulk = BulkStock::create([
+                            'asset_id' => $asset->id,
+                            'location_id' => $meta['location_id'],
+                            'storage_spot' => $spot,
+                            'container_qr' => AssetCodeGenerator::nextUnitQr($asset),
+                            'label' => trim($asset->nama_alat.($spot ? " ({$spot})" : '')),
+                            'total_qty' => 0,
+                            'available_qty' => 0,
+                            'borrowed_qty' => 0,
+                            'damaged_qty' => 0,
+                        ]);
+                    }
+
+                    if ($bulk) {
+                        $bulk->increment('total_qty', $delta);
+                        if ($meta['is_damaged']) {
+                            $bulk->increment('damaged_qty', $delta);
+                        } else {
+                            $bulk->increment('available_qty', $delta);
+                        }
+                    }
+                } else {
+                    $reduce = abs($delta);
+                    if ($bulk) {
+                        $freeQty = max(0, (int) $bulk->total_qty - (int) $bulk->borrowed_qty);
+                        if ($freeQty < $reduce) {
+                            throw ValidationException::withMessages([
+                                'items' => "Stok bebas wadah {$bulk->label} ({$freeQty}) tidak mencukupi untuk dikurangi {$reduce} karena sebagian sedang dipinjam.",
+                            ]);
+                        }
+
+                        $newTotal = max(0, (int) $bulk->total_qty - $reduce);
+                        $newAvail = (int) $bulk->available_qty;
+                        $newDamaged = (int) $bulk->damaged_qty;
+
+                        if ($meta['is_damaged']) {
+                            $takeDamaged = min($newDamaged, $reduce);
+                            $newDamaged -= $takeDamaged;
+                            $newAvail = max(0, $newAvail - ($reduce - $takeDamaged));
+                        } else {
+                            $takeAvail = min($newAvail, $reduce);
+                            $newAvail -= $takeAvail;
+                            $newDamaged = max(0, $newDamaged - ($reduce - $takeAvail));
+                        }
+
+                        if ($newTotal === 0 && (int) $bulk->borrowed_qty === 0 && $newAvail === 0 && $newDamaged === 0) {
+                            $bulk->delete();
+                        } else {
+                            $bulk->update([
+                                'total_qty' => $newTotal,
+                                'available_qty' => $newAvail,
+                                'damaged_qty' => $newDamaged,
+                            ]);
+                        }
+                    }
+                }
+
+                $bulkDelta += $delta;
+            }
+
+            // 3. Sinkronisasi Bahan Habis Pakai (consumables & consumable_transactions)
+            $existingTxs = ConsumableTransaction::query()
+                ->where('procurement_id', $locked->id)
+                ->where('type', ConsumableTransaction::TYPE_IN)
+                ->lockForUpdate()
+                ->get();
+
+            $oldBhpById = [];
+            foreach ($existingTxs as $tx) {
+                $cid = (int) $tx->consumable_id;
+                $oldBhpById[$cid] = ($oldBhpById[$cid] ?? 0) + (int) $tx->quantity;
+            }
+
+            $newBhpById = [];
+            foreach ($locked->consumableItems as $cLine) {
+                $cid = (int) $cLine->consumable_id;
+                $newBhpById[$cid] = ($newBhpById[$cid] ?? 0) + max(1, (int) $cLine->quantity);
+            }
+
+            $allConsumableIds = array_unique(array_merge(array_keys($oldBhpById), array_keys($newBhpById)));
+            $consumableAdjustments = [];
+
+            foreach ($allConsumableIds as $cid) {
+                $oldQty = (int) ($oldBhpById[$cid] ?? 0);
+                $newQty = (int) ($newBhpById[$cid] ?? 0);
+                $delta = $newQty - $oldQty;
+
+                /** @var Consumable|null $consumable */
+                $consumable = Consumable::lockForUpdate()->find($cid);
+                if (! $consumable) {
+                    continue;
+                }
+
+                if ($delta < 0 && (int) $consumable->stock < abs($delta)) {
+                    throw ValidationException::withMessages([
+                        'consumableItems' => "Stok Bahan Habis Pakai '{$consumable->name}' tersisa {$consumable->stock} {$consumable->unit}, tidak mencukupi untuk dikurangi ".abs($delta).' karena sebagian sudah dipakai.',
+                    ]);
+                }
+
+                $consumableAdjustments[] = ['consumable' => $consumable, 'delta' => $delta];
+            }
+
+            // Terapkan perubahan stok BHP + perbarui catatan transaksi masuk batch
+            if ($existingTxs->isNotEmpty()) {
+                ConsumableTransaction::whereIn('id', $existingTxs->pluck('id')->all())->delete();
+            }
+
+            foreach ($consumableAdjustments as $adj) {
+                /** @var Consumable $c */
+                $c = $adj['consumable'];
+                $d = (int) $adj['delta'];
+                if ($d > 0) {
+                    $c->increment('stock', $d);
+                } elseif ($d < 0) {
+                    $c->decrement('stock', abs($d));
+                }
+                $consumablesDelta += $d;
+            }
+
+            foreach ($locked->consumableItems as $cLine) {
+                if (! $cLine->consumable) {
+                    continue;
+                }
+                ConsumableTransaction::create([
+                    'consumable_id' => $cLine->consumable_id,
+                    'type' => ConsumableTransaction::TYPE_IN,
+                    'quantity' => max(1, (int) $cLine->quantity),
+                    'user_id' => auth()->id(),
+                    'procurement_id' => $locked->id,
+                    'funding_source_id' => $locked->funding_source_id,
+                    'unit_price' => $cLine->unit_price,
+                    'purpose' => trim("Barang Masuk {$locked->batch_code}".(filled($cLine->notes) ? " — {$cLine->notes}" : '')),
+                ]);
+            }
+
+            ActivityLogger::log(
+                'procurement.updated',
+                "Memperbarui batch barang masuk {$locked->batch_code} (unit diperbarui: {$unitsUpdated}, +{$unitsCreated}/-{$unitsDeleted} unit, delta massal: {$bulkDelta}, delta BHP: {$consumablesDelta})",
+                $locked,
+                [
+                    'batch_code' => $locked->batch_code,
+                    'units_updated' => $unitsUpdated,
+                    'units_created' => $unitsCreated,
+                    'units_deleted' => $unitsDeleted,
+                    'bulk_delta' => $bulkDelta,
+                    'consumables_delta' => $consumablesDelta,
+                ],
+            );
+
+            return [
+                'units_updated' => $unitsUpdated,
+                'units_created' => $unitsCreated,
+                'units_deleted' => $unitsDeleted,
+                'bulk_delta' => $bulkDelta,
+                'consumables_delta' => $consumablesDelta,
             ];
         });
     }

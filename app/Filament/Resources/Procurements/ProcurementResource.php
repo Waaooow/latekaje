@@ -191,9 +191,8 @@ class ProcurementResource extends Resource
                         ->addActionLabel('+ Tambah Baris Aset')
                         ->reorderable(false)
                         ->columns(2)
-                        ->disabled(fn (?Procurement $record): bool => (bool) $record?->isGenerated())
                         ->helperText(fn (?Procurement $record): ?string => $record?->isGenerated()
-                            ? 'Inventaris untuk batch ini sudah digenerate. Lihat detail unit pada tab di bawah, atau klik "Batalkan Generate (Edit Ulang)" di atas jika ingin mengubah rincian.'
+                            ? 'Perubahan harga, lokasi, rak, SN pabrik, jumlah, atau baris baru akan otomatis disinkronkan ke Data Unit & Wadah Massal tanpa menghapus kode QR lama.'
                             : null)
                         ->schema([
                             Select::make('asset_id')
@@ -329,7 +328,9 @@ class ProcurementResource extends Resource
                         ->addActionLabel('+ Tambah Baris Bahan Habis Pakai')
                         ->reorderable(false)
                         ->columns(2)
-                        ->disabled(fn (?Procurement $record): bool => (bool) $record?->isGenerated())
+                        ->helperText(fn (?Procurement $record): ?string => $record?->isGenerated()
+                            ? 'Perubahan jumlah, harga, atau baris BHP akan otomatis menyesuaikan stok & riwayat transaksi masuk batch ini.'
+                            : null)
                         ->schema([
                             Select::make('consumable_id')
                                 ->label('Bahan Habis Pakai')

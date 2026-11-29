@@ -5,7 +5,9 @@ namespace Tests\Feature;
 use App\Filament\Pages\NotificationSettings;
 use App\Filament\Resources\ActivityLogs\ActivityLogResource;
 use App\Filament\Resources\Procurements\Pages\CreateProcurement;
+use App\Filament\Resources\Procurements\Pages\EditProcurement;
 use App\Filament\Widgets\LowStockConsumablesWidget;
+use Database\Seeders\TjktCatalogSeeder;
 use App\Models\ActivityLog;
 use App\Models\Asset;
 use App\Models\AssetCategory;
@@ -1046,6 +1048,418 @@ class Phase2InventoryTest extends TestCase
             $kkk->delete();
             $toolman->delete();
             $borrower->delete();
+        }
+    }
+
+    public function test_smart_procurement_edit_restricted_to_kkk_and_superadmin_and_syncs_inventory(): void
+    {
+        $superadmin = User::updateOrCreate(
+            ['email' => 'p2-edit-sa@latekaje.test'],
+            ['name' => 'Super Admin Edit', 'password' => 'secret1234', 'role' => 'superadmin', 'is_active' => true, 'must_change_password' => false],
+        );
+        $kkk = User::updateOrCreate(
+            ['email' => 'p2-edit-kkk@latekaje.test'],
+            ['name' => 'KKK Edit', 'password' => 'secret1234', 'role' => 'admin', 'is_active' => true, 'must_change_password' => false],
+        );
+        $toolman = User::updateOrCreate(
+            ['email' => 'p2-edit-toolman@latekaje.test'],
+            ['name' => 'Toolman Edit', 'password' => 'secret1234', 'role' => 'staff', 'is_active' => true, 'must_change_password' => false],
+        );
+
+        $gudang = Location::where('key', 'gudang')->firstOrFail();
+        $labKkpi = Location::where('key', 'lab_kkpi')->firstOrFail();
+        $pcCat = AssetCategory::where('code', 'PC')->firstOrFail();
+        $kblCat = AssetCategory::where('code', 'KBL')->firstOrFail();
+
+        $laptopAsset = Asset::create([
+            'category_id' => $pcCat->id,
+            'nama_alat' => 'Laptop Uji Smart Edit',
+            'spesifikasi' => 'Core i5 / 16GB',
+            'kegunaan' => 'Praktik Siswa',
+            'tracking_mode' => Asset::MODE_SERIALIZED,
+        ]);
+        $cableAsset = Asset::create([
+            'category_id' => $kblCat->id,
+            'nama_alat' => 'Patchcord Uji Smart Edit',
+            'spesifikasi' => 'Cat6 2m',
+            'kegunaan' => 'Praktik Siswa',
+            'tracking_mode' => Asset::MODE_BULK_RETURNABLE,
+        ]);
+        $rj45 = Consumable::create([
+            'name' => 'RJ45 Uji Smart Edit',
+            'category_label' => 'Konektor & Material FO/LAN',
+            'specification' => 'Cat6',
+            'unit' => 'pcs',
+            'stock' => 5,
+            'min_stock' => 2,
+            'location_id' => $gudang->id,
+            'is_active' => true,
+        ]);
+
+        $prevDelegation = Setting::where('key', GovernanceService::KEY_DELEGATION_ENABLED)->value('value');
+        $prevUntil = Setting::where('key', GovernanceService::KEY_DELEGATION_UNTIL)->value('value');
+        $prevStrict = Setting::where('key', GovernanceService::KEY_PROCUREMENT_STRICT)->value('value');
+
+        $batch = null;
+        $loan1 = null;
+        $loan2 = null;
+
+        try {
+            GovernanceService::setProcurementStrictMode(false, $kkk);
+            GovernanceService::setToolmanDelegation(true, 24, $kkk);
+
+            $this->actingAs($kkk);
+
+            $batch = Procurement::create([
+                'batch_code' => 'BM-TEST-SMARTEDIT-01',
+                'entry_type' => Procurement::TYPE_NEW,
+                'received_at' => today(),
+                'vendor' => 'Vendor Awal',
+                'created_by' => $kkk->id,
+            ]);
+
+            $lineLaptop = ProcurementItem::create([
+                'procurement_id' => $batch->id,
+                'asset_id' => $laptopAsset->id,
+                'location_id' => $gudang->id,
+                'storage_spot' => null,
+                'quantity' => 2,
+                'unit_price' => 10000000,
+                'initial_condition' => 'baik',
+                'initial_status' => AssetItem::STATUS_AVAILABLE,
+            ]);
+
+            $lineCable = ProcurementItem::create([
+                'procurement_id' => $batch->id,
+                'asset_id' => $cableAsset->id,
+                'location_id' => $gudang->id,
+                'storage_spot' => 'Box Edit 1',
+                'quantity' => 5,
+                'unit_price' => 15000,
+                'initial_condition' => 'baik',
+                'initial_status' => AssetItem::STATUS_AVAILABLE,
+            ]);
+
+            $lineBhp = ProcurementConsumable::create([
+                'procurement_id' => $batch->id,
+                'consumable_id' => $rj45->id,
+                'quantity' => 10,
+                'unit_price' => 2500,
+                'notes' => 'BHP awal',
+            ]);
+
+            ProcurementService::generateInventory($batch);
+            $batch->refresh();
+
+            // 1. Hak akses edit KETAT: hanya KKK & Super Admin (Toolman ditolak walau Delegasi ON!)
+            $this->assertTrue(Gate::forUser($superadmin)->allows('update', $batch));
+            $this->assertTrue(Gate::forUser($kkk)->allows('update', $batch));
+            $this->assertFalse(Gate::forUser($toolman)->allows('update', $batch));
+            $this->assertTrue(Gate::forUser($toolman)->allows('create', Procurement::class));
+
+            $editUrl = "/admin/procurements/{$batch->id}/edit";
+            $this->get($editUrl)->assertOk();
+            $this->flushSession();
+            $this->actingAs($superadmin)->get($editUrl)->assertOk();
+            $this->flushSession();
+            $this->actingAs($toolman)->get($editUrl)->assertForbidden();
+
+            // Simpan QR asli 2 laptop + simulasikan mutasi lapangan:
+            // - unit #1 dipindah ke Lab KKPI (kondisi baik)
+            // - unit #2 berstatus rusak (karantina Gudang via tiket kerusakan)
+            $initialUnits = AssetItem::where('procurement_id', $batch->id)->orderBy('id')->get();
+            $this->assertCount(2, $initialUnits);
+            $qr1 = $initialUnits[0]->nomor_seri_atau_qr;
+            $qr2 = $initialUnits[1]->nomor_seri_atau_qr;
+
+            $initialUnits[0]->update(['location_id' => $labKkpi->id]);
+            $initialUnits[1]->update(['kondisi' => 'rusak']);
+
+            // 2. Edit cerdas lewat Filament EditProcurement oleh KKK:
+            //    ubah harga, isi rak & SN pabrik, tambah qty laptop (2->3), kabel massal (5->8), BHP (10->14)
+            $this->flushSession();
+            $this->actingAs($kkk);
+
+            Livewire::test(EditProcurement::class, ['record' => $batch->getRouteKey()])
+                ->fillForm([
+                    'vendor' => 'Vendor Revisi',
+                    'items' => [
+                        "record-{$lineLaptop->id}" => [
+                            'asset_id' => $laptopAsset->id,
+                            'quantity' => 3,
+                            'location_id' => $gudang->id,
+                            'storage_spot' => 'Almari Victus',
+                            'initial_condition' => 'baik',
+                            'initial_status' => AssetItem::STATUS_AVAILABLE,
+                            'unit_price' => 11500000,
+                            'serial_numbers_text' => "SN-VIC-01\nSN-VIC-02\nSN-VIC-03",
+                        ],
+                        "record-{$lineCable->id}" => [
+                            'asset_id' => $cableAsset->id,
+                            'quantity' => 8,
+                            'location_id' => $gudang->id,
+                            'storage_spot' => 'Box Edit 1',
+                            'initial_condition' => 'baik',
+                            'initial_status' => AssetItem::STATUS_AVAILABLE,
+                            'unit_price' => 15000,
+                        ],
+                    ],
+                    'consumableItems' => [
+                        "record-{$lineBhp->id}" => [
+                            'consumable_id' => $rj45->id,
+                            'quantity' => 14,
+                            'unit_price' => 3000,
+                            'notes' => 'BHP revisi',
+                        ],
+                    ],
+                ])
+                ->call('save')
+                ->assertHasNoFormErrors();
+
+            $unitsAfterAdd = AssetItem::where('procurement_id', $batch->id)->orderBy('id')->get();
+            $this->assertCount(3, $unitsAfterAdd);
+
+            // QR unit lama WAJIB tetap utuh 100%, harga/rak/SN tersinkron, mutasi lapangan unit #1 & #2 terlindungi!
+            $this->assertSame($qr1, $unitsAfterAdd[0]->nomor_seri_atau_qr);
+            $this->assertSame($qr2, $unitsAfterAdd[1]->nomor_seri_atau_qr);
+            $this->assertSame(11500000, $unitsAfterAdd[0]->purchase_price);
+            $this->assertSame('Almari Victus', $unitsAfterAdd[0]->storage_spot);
+            $this->assertSame('SN-VIC-01', $unitsAfterAdd[0]->serial_number_pabrik);
+            $this->assertSame($labKkpi->id, $unitsAfterAdd[0]->location_id, 'lokasi mutasi unit #1 tidak boleh tertimpa bila lokasi batch tidak diubah');
+            $this->assertSame('rusak', $unitsAfterAdd[1]->kondisi, 'kondisi rusak unit #2 tidak boleh tertimpa bila kondisi batch tidak diubah');
+
+            $this->assertSame(11500000, $unitsAfterAdd[2]->purchase_price);
+            $this->assertSame('SN-VIC-03', $unitsAfterAdd[2]->serial_number_pabrik);
+            $this->assertSame('Almari Victus', $unitsAfterAdd[2]->storage_spot);
+
+            $bulk = BulkStock::where('asset_id', $cableAsset->id)->where('storage_spot', 'Box Edit 1')->firstOrFail();
+            $this->assertSame(8, $bulk->total_qty);
+            $this->assertSame(8, $bulk->available_qty);
+            $this->assertSame(19, $rj45->fresh()->stock); // 5 awal + 14
+            $this->assertTrue(ActivityLog::where('action', 'procurement.updated')->where('subject_id', $batch->id)->exists());
+
+            // 3. Guard pengurangan qty saat unit sedang dipinjam → WAJIB ditolak & rollback penuh!
+            $unitsAfterAdd[1]->update(['kondisi' => 'baik']);
+            $loan1 = LoanService::borrow($unitsAfterAdd[1]->id, 'Siswa Uji Edit 1', 'XI TJKT 1', '123456');
+            $loan2 = LoanService::borrow($unitsAfterAdd[2]->id, 'Siswa Uji Edit 2', 'XI TJKT 1', '123456');
+
+            $batch->refresh();
+            $curLaptopLine = $batch->items()->where('asset_id', $laptopAsset->id)->firstOrFail();
+            $curCableLine = $batch->items()->where('asset_id', $cableAsset->id)->firstOrFail();
+            $curBhpLine = $batch->consumableItems()->firstOrFail();
+
+            Livewire::test(EditProcurement::class, ['record' => $batch->getRouteKey()])
+                ->fillForm([
+                    'items' => [
+                        "record-{$curLaptopLine->id}" => [
+                            'asset_id' => $laptopAsset->id,
+                            'quantity' => 1, // mencoba kurangi 3 -> 1 padahal 2 sedang dipinjam!
+                            'location_id' => $gudang->id,
+                            'storage_spot' => 'Almari Victus',
+                            'initial_condition' => 'baik',
+                            'initial_status' => AssetItem::STATUS_AVAILABLE,
+                            'unit_price' => 11500000,
+                        ],
+                        "record-{$curCableLine->id}" => [
+                            'asset_id' => $cableAsset->id,
+                            'quantity' => 8,
+                            'location_id' => $gudang->id,
+                            'storage_spot' => 'Box Edit 1',
+                            'initial_condition' => 'baik',
+                            'initial_status' => AssetItem::STATUS_AVAILABLE,
+                            'unit_price' => 15000,
+                        ],
+                    ],
+                    'consumableItems' => [
+                        "record-{$curBhpLine->id}" => [
+                            'consumable_id' => $rj45->id,
+                            'quantity' => 14,
+                            'unit_price' => 3000,
+                            'notes' => 'BHP revisi',
+                        ],
+                    ],
+                ])
+                ->call('save')
+                ->assertNotified('Perubahan batch tidak dapat disimpan');
+
+            $this->assertSame(3, (int) $batch->items()->where('asset_id', $laptopAsset->id)->sum('quantity'), 'transaksi wajib rollback saat unit sedang dipinjam');
+            $this->assertSame(3, AssetItem::where('procurement_id', $batch->id)->count());
+
+            // Kembalikan 2 pinjaman agar pengurangan sah dapat diuji
+            LoanService::returnLoan($loan1, ['qr' => $unitsAfterAdd[1]->nomor_seri_atau_qr, 'pin' => '123456', 'returned_by' => 'Siswa Uji Edit 1', 'return_relation' => 'sendiri']);
+            LoanService::returnLoan($loan2, ['qr' => $unitsAfterAdd[2]->nomor_seri_atau_qr, 'pin' => '123456', 'returned_by' => 'Siswa Uji Edit 2', 'return_relation' => 'sendiri']);
+
+            // 4. Guard pengurangan BHP melebihi sisa stok → WAJIB ditolak & rollback penuh!
+            ConsumableService::recordTransaction($rj45, ConsumableTransaction::TYPE_OUT, 16, ['purpose' => 'Pakai uji edit']);
+            $this->assertSame(3, $rj45->fresh()->stock);
+
+            Livewire::test(EditProcurement::class, ['record' => $batch->getRouteKey()])
+                ->fillForm([
+                    'items' => [
+                        "record-{$curLaptopLine->id}" => [
+                            'asset_id' => $laptopAsset->id,
+                            'quantity' => 3,
+                            'location_id' => $gudang->id,
+                            'storage_spot' => 'Almari Victus',
+                            'initial_condition' => 'baik',
+                            'initial_status' => AssetItem::STATUS_AVAILABLE,
+                            'unit_price' => 11500000,
+                        ],
+                        "record-{$curCableLine->id}" => [
+                            'asset_id' => $cableAsset->id,
+                            'quantity' => 8,
+                            'location_id' => $gudang->id,
+                            'storage_spot' => 'Box Edit 1',
+                            'initial_condition' => 'baik',
+                            'initial_status' => AssetItem::STATUS_AVAILABLE,
+                            'unit_price' => 15000,
+                        ],
+                    ],
+                    'consumableItems' => [
+                        "record-{$curBhpLine->id}" => [
+                            'consumable_id' => $rj45->id,
+                            'quantity' => 8, // selisih -6 tapi sisa stok cuma 3!
+                            'unit_price' => 3000,
+                            'notes' => 'BHP revisi',
+                        ],
+                    ],
+                ])
+                ->call('save')
+                ->assertNotified('Perubahan batch tidak dapat disimpan');
+
+            $this->assertSame(14, (int) $batch->consumableItems()->sum('quantity'), 'pengurangan BHP melebihi stok tersisa wajib rollback');
+            $this->assertSame(3, $rj45->fresh()->stock);
+
+            // 5. Restock BHP lalu kurangi secara aman: laptop 3->2, massal 8->6, BHP 14->12
+            ConsumableService::recordTransaction($rj45, ConsumableTransaction::TYPE_IN, 10, ['purpose' => 'Restock uji edit']);
+            $this->assertSame(13, $rj45->fresh()->stock);
+
+            Livewire::test(EditProcurement::class, ['record' => $batch->getRouteKey()])
+                ->fillForm([
+                    'items' => [
+                        "record-{$curLaptopLine->id}" => [
+                            'asset_id' => $laptopAsset->id,
+                            'quantity' => 2,
+                            'location_id' => $gudang->id,
+                            'storage_spot' => 'Almari Victus',
+                            'initial_condition' => 'baik',
+                            'initial_status' => AssetItem::STATUS_AVAILABLE,
+                            'unit_price' => 11500000,
+                            'serial_numbers_text' => "SN-VIC-01\nSN-VIC-02",
+                        ],
+                        "record-{$curCableLine->id}" => [
+                            'asset_id' => $cableAsset->id,
+                            'quantity' => 6,
+                            'location_id' => $gudang->id,
+                            'storage_spot' => 'Box Edit 1',
+                            'initial_condition' => 'baik',
+                            'initial_status' => AssetItem::STATUS_AVAILABLE,
+                            'unit_price' => 15000,
+                        ],
+                    ],
+                    'consumableItems' => [
+                        "record-{$curBhpLine->id}" => [
+                            'consumable_id' => $rj45->id,
+                            'quantity' => 12,
+                            'unit_price' => 3000,
+                            'notes' => 'BHP final',
+                        ],
+                    ],
+                ])
+                ->call('save')
+                ->assertHasNoFormErrors();
+
+            $finalUnits = AssetItem::where('procurement_id', $batch->id)->orderBy('id')->get();
+            $this->assertCount(2, $finalUnits);
+            $this->assertSame($qr1, $finalUnits[0]->nomor_seri_atau_qr);
+            $this->assertSame($qr2, $finalUnits[1]->nomor_seri_atau_qr);
+            $this->assertSame(6, $bulk->fresh()->total_qty);
+            $this->assertSame(6, $bulk->fresh()->available_qty);
+            $this->assertSame(11, $rj45->fresh()->stock);
+        } finally {
+            foreach ([$loan1, $loan2] as $ln) {
+                if ($ln) {
+                    ActivityLog::where('subject_type', 'Loan')->where('subject_id', $ln->id)->delete();
+                    $ln->delete();
+                }
+            }
+            if ($batch) {
+                AssetItem::where('procurement_id', $batch->id)->delete();
+                ConsumableTransaction::where('procurement_id', $batch->id)->delete();
+                ActivityLog::where('subject_type', 'Procurement')->where('subject_id', $batch->id)->delete();
+                $batch->delete();
+            }
+            ActivityLog::whereIn('user_id', [$kkk->id, $superadmin->id])
+                ->whereIn('action', ['governance.delegation_updated', 'governance.procurement_strict_updated', 'consumable.used', 'consumable.restocked'])
+                ->delete();
+            Setting::set(GovernanceService::KEY_DELEGATION_ENABLED, (string) ($prevDelegation ?? '0'));
+            Setting::set(GovernanceService::KEY_DELEGATION_UNTIL, (string) ($prevUntil ?? ''));
+            Setting::set(GovernanceService::KEY_PROCUREMENT_STRICT, (string) ($prevStrict ?? '0'));
+            BulkStock::where('asset_id', $cableAsset->id)->delete();
+            ConsumableTransaction::where('consumable_id', $rj45->id)->delete();
+            $rj45->delete();
+            $laptopAsset->delete();
+            $cableAsset->delete();
+            $superadmin->delete();
+            $kkk->delete();
+            $toolman->delete();
+        }
+    }
+
+    public function test_hp_victus_15_fa2666tx_and_120w_adapter_seeder_and_migration(): void
+    {
+        $catalog = collect(TjktCatalogSeeder::assetCatalog())->keyBy('kode');
+
+        $this->assertSame('Laptop HP Victus 15 (15-fa2666TX)', $catalog['TJKT-PC-005']['nama']);
+        $this->assertStringContainsString('RTX 3050 6GB', $catalog['TJKT-PC-005']['spek']);
+        $this->assertStringContainsString('adaptor 120W', $catalog['TJKT-PC-005']['spek']);
+
+        $this->assertSame('Charger Laptop HP Victus 120W', $catalog['TJKT-PC-006']['nama']);
+        $this->assertStringContainsString('120W', $catalog['TJKT-PC-006']['spek']);
+        $this->assertStringContainsString('15-fa2666TX', $catalog['TJKT-PC-006']['spek']);
+
+        $pcCat = AssetCategory::where('code', 'PC')->firstOrFail();
+        $existedLaptop = Asset::where('kode_aset', 'TJKT-PC-005')->first();
+        $existedCharger = Asset::where('kode_aset', 'TJKT-PC-006')->first();
+
+        $laptop = $existedLaptop ?? Asset::create([
+            'kode_aset' => 'TJKT-PC-005',
+            'category_id' => $pcCat->id,
+            'nama_alat' => 'Laptop HP Victus 15 (Core i5-13420H)',
+            'jenis' => $pcCat->name,
+            'spesifikasi' => 'Spec lama 150W/200W',
+            'kegunaan' => 'Praktik Siswa',
+        ]);
+        $charger = $existedCharger ?? Asset::create([
+            'kode_aset' => 'TJKT-PC-006',
+            'category_id' => $pcCat->id,
+            'nama_alat' => 'Charger Laptop HP Victus',
+            'jenis' => $pcCat->name,
+            'spesifikasi' => 'Adaptor daya asli HP Smart AC Power Adapter 150W/200W untuk Laptop HP Victus 15',
+            'kegunaan' => 'Praktik Siswa',
+        ]);
+
+        try {
+            $migration = require database_path('migrations/2026_11_29_000003_update_hp_victus_catalog_specs.php');
+            $migration->up();
+
+            $laptop->refresh();
+            $charger->refresh();
+
+            $this->assertSame('Laptop HP Victus 15 (15-fa2666TX)', $laptop->nama_alat);
+            $this->assertStringContainsString('RTX 3050 6GB', $laptop->spesifikasi);
+            $this->assertStringContainsString('adaptor 120W', $laptop->spesifikasi);
+
+            $this->assertSame('Charger Laptop HP Victus 120W', $charger->nama_alat);
+            $this->assertStringContainsString('120W', $charger->spesifikasi);
+            $this->assertStringContainsString('15-fa2666TX', $charger->spesifikasi);
+        } finally {
+            if (! $existedLaptop) {
+                $laptop->delete();
+            }
+            if (! $existedCharger) {
+                $charger->delete();
+            }
         }
     }
 }

@@ -34,13 +34,13 @@ class ViewProcurement extends ViewRecord
                 ->visible(fn (): bool => Gate::allows('update', $this->record)),
 
             Action::make('rollbackGeneration')
-                ->label('Batalkan Generate (Edit Ulang)')
+                ->label('Reset Generate (Hapus Unit)')
                 ->icon('heroicon-o-arrow-uturn-left')
                 ->color('warning')
                 ->visible(fn (): bool => $this->record->isGenerated() && Gate::allows('delete', $this->record))
                 ->requiresConfirmation()
-                ->modalHeading(fn (): string => "Batalkan Generate Batch {$this->record->batch_code}?")
-                ->modalDescription('Seluruh unit satuan, tambahan stok wadah massal, dan tambahan stok BHP yang dibuat oleh batch ini akan dihapus/dikembalikan, lalu batch dibuka kembali agar dapat diubah.')
+                ->modalHeading(fn (): string => "Reset Generate Batch {$this->record->batch_code}?")
+                ->modalDescription('Seluruh unit satuan, tambahan stok wadah massal, dan tambahan stok BHP yang dibuat oleh batch ini akan dihapus/dikembalikan ke status draft. Untuk sekadar mengubah harga, rak, SN, atau jumlah tanpa menghapus QR lama, cukup gunakan tombol Ubah.')
                 ->action(function (): void {
                     try {
                         $res = ProcurementService::rollbackGeneration($this->record);

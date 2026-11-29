@@ -25,7 +25,8 @@ class ProcurementPolicy
 
     public function update(User $user, Procurement $procurement): bool
     {
-        return GovernanceService::canManageProcurements($user);
+        return $user->is_active
+            && in_array($user->role, ['superadmin', 'admin'], true);
     }
 
     public function delete(User $user, Procurement $procurement): bool

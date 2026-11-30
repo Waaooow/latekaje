@@ -328,7 +328,7 @@ class Phase25PrintAndCatalogTest extends TestCase
             ]);
             try {
                 foreach ([
-                    'micro_12x12' => ['resolved' => 'micro_12x12', 'format' => '259', 'width' => '33.6pt', 'height' => '70.8pt', 'marginY' => 2.8, 'paperW' => 33.6, 'paperH' => 70.8, 'field' => 'F2', 'display1' => 'IOT-8802'],
+                    'micro_12x12' => ['resolved' => 'micro_12x12', 'format' => '259', 'width' => '33.6pt', 'height' => '39.7pt', 'marginY' => 2.8, 'paperW' => 33.6, 'paperH' => 39.7, 'field' => 'F2', 'display1' => 'IOT-8802'],
                     'mini_12' => ['resolved' => 'mini_12', 'format' => '259', 'width' => '33.6pt', 'height' => '113.4pt', 'marginY' => 2.8, 'paperW' => 33.6, 'paperH' => 113.4, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
                     'flag_12' => ['resolved' => 'flag_12', 'format' => '259', 'width' => '33.6pt', 'height' => '204.1pt', 'marginY' => 2.8, 'paperW' => 33.6, 'paperH' => 204.1, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
                     'medium_24' => ['resolved' => 'medium_24', 'format' => '261', 'width' => '68pt', 'height' => '155.9pt', 'marginY' => 8.4, 'paperW' => 68.0, 'paperH' => 155.9, 'field' => 'F1', 'display1' => 'TJKT-IOT-8802'],
@@ -475,8 +475,8 @@ class Phase25PrintAndCatalogTest extends TestCase
                             $bcStyle = $xpath->query('./pt:objectStyle', $bcNode)->item(0);
                             $qrStyle = $xpath->query('./barcode:qrcodeStyle', $bcNode)->item(0);
                             $cellVal = (float) rtrim((string) $qrStyle?->attributes?->getNamedItem('cellSize')?->nodeValue, 'pt');
-                            // Wajib kelipatan 0.4pt (grid 180 DPI PT-P750W: 0.8pt / 1.2pt / 1.6pt / 2.0pt) agar P-touch Editor 6 tidak fallback 1.2pt V2!
-                            $this->assertContains($cellVal, [0.8, 1.2, 1.6, 2.0], "cellSize {$cellVal}pt pada {$presetKey} bukan kelipatan dot 0.4pt PT-P750W");
+                            // Wajib kelipatan 0.4pt maks 1.6pt (grid 180 DPI PT-P750W: 0.8pt / 1.2pt / 1.6pt)
+                            $this->assertContains($cellVal, [0.8, 1.2, 1.6], "cellSize {$cellVal}pt pada {$presetKey} bukan kelipatan dot 0.4pt valid PT-P750W");
 
                             $bx = (float) rtrim((string) $bcStyle?->attributes?->getNamedItem('x')?->nodeValue, 'pt');
                             $by = (float) rtrim((string) $bcStyle?->attributes?->getNamedItem('y')?->nodeValue, 'pt');
@@ -522,7 +522,8 @@ class Phase25PrintAndCatalogTest extends TestCase
 
                         if ($expect['resolved'] === 'medium_24') {
                             $this->assertStringNotContainsString('effect="OUTLINE"', $labelXml);
-                            $this->assertStringContainsString('cellSize="2.0pt"', $labelXml);
+                            $this->assertStringContainsString('cellSize="1.6pt"', $labelXml);
+                            $this->assertStringContainsString('version="3"', $labelXml);
                             $this->assertStringContainsString('name="Segoe UI Black"', $labelXml);
                             $this->assertStringContainsString('weight="900"', $labelXml);
                             $this->assertStringContainsString('weight="400"', $labelXml);
@@ -542,7 +543,7 @@ class Phase25PrintAndCatalogTest extends TestCase
                     }
                 }
 
-                // Opsi show_location=0 -> mode 3 baris bersih identik preview web (tanpa F5/Katalog, cellSize 2.0pt)
+                // Opsi show_location=0 -> mode 3 baris bersih identik preview web (tanpa F5/Katalog, cellSize 1.6pt V3)
                 $unitNoSn = AssetItem::create([
                     'asset_id' => $sensorAsset->id,
                     'nomor_seri_atau_qr' => 'TJKT-IOT-8803',
@@ -575,7 +576,8 @@ class Phase25PrintAndCatalogTest extends TestCase
                     $this->assertStringNotContainsString('Katalog:', $xmlClean);
                     $this->assertStringNotContainsString('Box Sensor 3', $xmlClean);
                     $this->assertStringContainsString('height="18pt"', $xmlClean);
-                    $this->assertStringContainsString('cellSize="2.0pt"', $xmlClean);
+                    $this->assertStringContainsString('cellSize="1.6pt"', $xmlClean);
+                    $this->assertStringContainsString('version="3"', $xmlClean);
                     $this->assertStringContainsString('verticalAlignment="TOP"', $xmlClean);
                     $this->assertStringEndsWith(',""'."\r\n", $csvClean);
                 } finally {

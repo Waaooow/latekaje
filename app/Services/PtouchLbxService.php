@@ -370,8 +370,8 @@ class PtouchLbxService
         $geom = self::PRESET_GEOMETRY[$thermalPreset];
         $tape = self::TAPE_SPECS[$geom['tape_mm']];
 
-        // Sub-25mm (micro_12x12) memakai pita min-cut 70.8pt (25mm) dengan 1 stiker kotak 28×28pt di tengah
-        $contentWidthPt = $thermalPreset === 'micro_12x12' ? 59.6 : $geom['slot_w'];
+        // XXS micro_12x12 memakai panjang pita 14.0mm (39.7pt = 28.5pt konten + 11.2pt margin 2mm kiri/kanan)
+        $contentWidthPt = $thermalPreset === 'micro_12x12' ? 28.5 : $geom['slot_w'];
         $totalHeightPt = round((self::MARGIN_EDGE_PT * 2) + $contentWidthPt, 1);
         $paperColor = $this->resolvePaperColor($thermalPreset, $sampleLabel);
         $resolvedMetaSample = $batchMetaSample ?? $this->metaText($sampleLabel, $showLocation);
@@ -806,8 +806,9 @@ class PtouchLbxService
     }
 
     /**
-     * Preset 4: M Sedang 55x24mm (Pita TZe 24mm Putih / Kuning) — tepat 55.0mm, QR besar 2.0pt (5 dot 180 DPI -> tinta QR 42.0pt = 14.8mm),
-     * bobot huruf, jarak, & mode 3/4 baris identik dengan preview web.
+     * Preset 4: M Sedang 55x24mm (Pita TZe 24mm Putih / Kuning) — tepat 55.0mm,
+     * QR besar penuh bingkai (cellSize 1.6pt maks 180 DPI PT-P750W + Version 3 -> tinta QR 46.4pt = 16.4mm,
+     * terpusat sempurna dengan margin 0.85mm atas/bawah), bobot huruf & mode 3/4 baris identik preview web.
      *
      * @param  array<string, mixed>  $label
      */
@@ -831,15 +832,26 @@ class PtouchLbxService
         $renderMeta = $metaLine !== '' || ($bindDatabase && $metaFallback !== '');
         $displayMeta = $metaLine !== '' ? $metaLine : $metaFallback;
 
-        // QR Code besar proporsional memakai kelipatan dot 180 DPI:
-        // V1 (<=14 char) -> cellSize 2.0pt (kotak 50.0pt <= 51.2pt, tinta hitam 42.0pt = 14.8mm)
-        // V2 (15-26 char) -> cellSize 1.6pt (kotak 46.4pt <= 51.2pt, tinta hitam 40.0pt = 14.1mm)
-        $qrMetrics = $this->resolveQrMetrics(max(strlen($code), (int) ($maxCodeLen ?? 0)), 44.0, maxBoxPt: 50.4);
-        $qrSize = $qrMetrics['size'];
-        $qrX = $slotX + ($qrSize >= 49.0 ? 0.6 : ($qrSize <= 41.0 ? 4.4 : 2.0));
+        // PT-P750W (180 DPI) membatasi cellSize QR native maks 1.6pt (4 dot).
+        // Dengan version="3" (29x29, kapasitas <=42 byte @ ECC 15%) pada 1.6pt:
+        // tinta hitam QR tepat 46.4pt (16.4mm) memenuhi tinggi cetak 51.2pt (18.1mm) secara simetris (margin 2.4pt atas/bawah),
+        // dengan kotak total 52.8pt (quiet-zone putih 0.8pt di luar tepi bingkai, bingkai digambar di atasnya).
+        $effectiveCodeLen = max(strlen($code), (int) ($maxCodeLen ?? 0));
+        if ($effectiveCodeLen <= 40) {
+            $qrCell = 1.6;
+            $qrSize = 52.8; // (29 + 4) * 1.6pt
+            $qrVersion = '3';
+            $qrX = $slotX;
+            $textOffset = 53.0;
+        } else {
+            $qrCell = 1.2;
+            $qrSize = 44.4; // (33 + 4) * 1.2pt (V4)
+            $qrVersion = 'auto';
+            $qrX = $slotX + 2.4;
+            $textOffset = 49.0;
+        }
         $qrY = round($topY + (($height - $qrSize) / 2), 1);
 
-        $textOffset = $qrSize >= 49.0 ? 51.2 : ($qrSize <= 41.0 ? 48.2 : 50.4);
         $textX = $slotX + $textOffset;
         $textW = $slotW - $textOffset - 3.0;
 
@@ -851,9 +863,10 @@ class PtouchLbxService
             $qrY,
             $qrSize,
             $code,
-            $this->cellPt($qrMetrics['cell']),
+            $this->cellPt($qrCell),
             false,
             $bindDatabase ? 'F1' : null,
+            $qrVersion,
         );
 
         $this->addRect($doc, $objects, $slotX, $topY, $slotW, $height, 0.7, false);
@@ -917,6 +930,7 @@ class PtouchLbxService
         string $cellSizePt,
         bool $margin,
         ?string $dbField = null,
+        string $qrVersion = 'auto',
     ): void {
         if ($payload === '') {
             return;
@@ -962,7 +976,7 @@ class PtouchLbxService
         $qrStyle->setAttribute('cellSize', $cellSizePt);
         $qrStyle->setAttribute('mbcs', 'auto');
         $qrStyle->setAttribute('joint', '1');
-        $qrStyle->setAttribute('version', 'auto');
+        $qrStyle->setAttribute('version', $qrVersion);
         $barcode->appendChild($qrStyle);
 
         $data = $doc->createElementNS(self::NS_PT, 'pt:data');
@@ -976,8 +990,9 @@ class PtouchLbxService
      * Hitung ukuran sel QR (`cellSize`) & kotak aktual pada grid thermal 180 DPI Brother PT-P750W.
      *
      * ATURAN KRITIS PT-P750W (180 DPI -> 1 dot = 0.4pt):
-     * Brother P-touch Editor 6 HANYA menerima `cellSize` kelipatan tepat 0.4pt (`0.8pt`, `1.2pt`, `1.6pt`, `2.0pt`).
-     * Nilai di luar grid (mis. `1pt` atau `1.9pt`) ditolak & direset otomatis ke default `1.2pt` Version 2.
+     * Brother P-touch Editor 6 HANYA menerima `cellSize` kelipatan tepat 0.4pt hingga maks `1.6pt` (`0.8pt`, `1.2pt`, `1.6pt`).
+     * Nilai di atas `1.6pt` (mis. `2.0pt`) di-clamp ke `1.6pt`, sedangkan nilai di luar grid (mis. `1pt` / `1.9pt`)
+     * direset otomatis ke default `1.2pt` Version 2.
      * Quiet-zone putih Brother selalu +4 modul (`2 × cellSize` per sisi), sehingga:
      * - `inkSize  = inkModules × cell` (tinta hitam aktual yang WAJIB muat dalam tinggi cetak bingkai)
      * - `boxSize  = (inkModules + 4) × cell` (kotak total termasuk quiet-zone putih)
@@ -994,7 +1009,7 @@ class PtouchLbxService
         $boxModules = $inkModules + 4; // +2 modul quiet-zone putih per sisi
         $boxCap = $maxBoxPt ?? $maxInkPt;
 
-        foreach ([2.0, 1.6, 1.2, 0.8] as $cell) {
+        foreach ([1.6, 1.2, 0.8] as $cell) {
             $ink = round($inkModules * $cell, 1);
             $size = round($boxModules * $cell, 1);
             if ($ink <= $maxInkPt && $size <= $boxCap) {

@@ -1,28 +1,39 @@
 <?php
 
-use App\Models\AssetItem;
+use App\Http\Controllers\PrintQrController;
+use App\Http\Controllers\PrivateFileController;
+use App\Http\Middleware\EnsureUserIsActive;
 use Illuminate\Support\Facades\Route;
 
 Route::redirect('/', '/admin');
 
-Route::get('/print-qr', function () {
-    $ids = request()->query('ids', 'all');
+Route::middleware(['auth', EnsureUserIsActive::class])->group(function (): void {
+    Route::get('/print-qr', PrintQrController::class)->name('print.qr');
+    Route::post('/print-qr/mark-printed', [PrintQrController::class, 'markPrinted'])
+        ->name('print.qr.mark-printed');
+    Route::get('/print-qr/export-ptouch', [PrintQrController::class, 'exportPtouchCsv'])
+        ->name('print.qr.export-ptouch');
+    Route::get('/print-qr/export-ptouch-xlsx', [PrintQrController::class, 'exportPtouchXlsx'])
+        ->name('print.qr.export-ptouch-xlsx');
+    Route::get('/print-qr/export-ptouch-lbx', [PrintQrController::class, 'exportPtouchLbx'])
+        ->name('print.qr.export-ptouch-lbx');
+    Route::get('/print-qr/export-ptouch-lbxs', [PrintQrController::class, 'exportPtouchLbxs'])
+        ->name('print.qr.export-ptouch-lbxs');
+    Route::get('/print-qr/export-ptouch-zip', [PrintQrController::class, 'exportPtouchZip'])
+        ->name('print.qr.export-ptouch-zip');
 
-    $query = AssetItem::query()->with('asset')->orderBy('nomor_seri_atau_qr');
+    Route::get('/files/loans/{loan}/return-photo', [PrivateFileController::class, 'loanReturnPhoto'])
+        ->name('files.loans.return-photo');
 
-    if ($ids !== 'all') {
-        $idList = collect(explode(',', (string) $ids))
-            ->map(fn ($v) => trim($v))
-            ->filter()
-            ->values()
-            ->all();
+    Route::get('/files/loan-returns/{loanReturn}/photo', [PrivateFileController::class, 'loanReturnBatchPhoto'])
+        ->name('files.loan-returns.photo');
 
-        $query->whereIn('id', $idList);
-    }
+    Route::get('/files/damage-tickets/{damageTicket}/photo', [PrivateFileController::class, 'damageTicketPhoto'])
+        ->name('files.damage-tickets.photo');
 
-    return view('print-qrcode', [
-        'items' => $query->get(),
-    ]);
-})->middleware('auth')->name('print.qr');
+    Route::get('/files/procurements/{procurement}/photos/{index}', [PrivateFileController::class, 'procurementPhoto'])
+        ->whereNumber('index')
+        ->name('files.procurements.photo');
+});
 
-Route::get("/login", fn () => redirect("/admin/login"))->name("login");
+Route::redirect('/login', '/admin/login')->name('login');

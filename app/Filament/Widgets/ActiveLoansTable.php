@@ -12,6 +12,13 @@ class ActiveLoansTable extends BaseWidget
 
     protected int | string | array $columnSpan = 1;
 
+    public static function canView(): bool
+    {
+        $user = auth()->user();
+
+        return $user !== null && $user->is_active && ! $user->isBorrower();
+    }
+
     protected function getTableHeading(): string | \Illuminate\Contracts\Support\Htmlable | null
     {
         return __('dashboard.active_heading');
@@ -22,14 +29,15 @@ class ActiveLoansTable extends BaseWidget
         return $table
             ->query(
                 \App\Models\Loan::query()
-                    ->with(['assetItem.asset'])
-                    ->where('status', 'aktif')
+                    ->with(['assetItem.asset', 'items'])
+                    ->where('status', \App\Models\Loan::STATUS_ACTIVE)
                     ->latest('tanggal_pinjam')
             )
             ->columns([
-                TextColumn::make('assetItem.nomor_seri_atau_qr')
+                TextColumn::make('loan_code')
                     ->label(__('dashboard.col_qr'))
-                    ->formatStateUsing(fn (?string $state): string => $state ?? '(unit dihapus)')
+                    ->state(fn (\App\Models\Loan $record): string => $record->primaryCodeLabel())
+                    ->description(fn (\App\Models\Loan $record): string => $record->itemsSummary())
                     ->searchable(),
 
                 TextColumn::make('borrower_name')

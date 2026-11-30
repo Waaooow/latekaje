@@ -4,8 +4,11 @@ namespace App\Filament\Resources\Loans\Schemas;
 
 use App\Models\AssetItem;
 use App\Models\Group;
+use App\Models\Loan;
 use App\Models\Member;
+use App\Services\MemberAccountSync;
 use Closure;
+use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Select;
@@ -17,9 +20,9 @@ use Illuminate\Support\HtmlString;
 
 class LoanForm
 {
-    private static function selfMember(): ?\App\Models\Member
+    private static function selfMember(): ?Member
     {
-        return auth()->user()?->member;
+        return auth()->user()?->resolvedMember();
     }
 
     private static function selfName(): ?string
@@ -46,7 +49,27 @@ class LoanForm
 
     private static function selfCode(): ?string
     {
-        return auth()->user()?->code;
+        return self::selfMember()?->code ?? auth()->user()?->code;
+    }
+
+    private static function canSelectAnyMember(): bool
+    {
+        $user = auth()->user();
+
+        if (! $user) {
+            return false;
+        }
+
+        if (! $user->isBorrower()) {
+            return true;
+        }
+
+        return $user->isGenericKiosk() && (bool) config('latekaje.allow_generic_kiosk', false);
+    }
+
+    private static function isLockedPersonalBorrower(): bool
+    {
+        return (bool) auth()->user()?->isPersonalBorrower();
     }
 
     public static function configure(Schema $schema): Schema
@@ -99,7 +122,19 @@ class LoanForm
                                     return;
                                 }
 
-                                if ($item->status === 'dipinjam' || $item->activeLoan()->exists()) {
+                                if ($item->status === AssetItem::STATUS_INSTALLED) {
+                                    $fail(__('loans.val_installed'));
+
+                                    return;
+                                }
+
+                                if ($item->status === AssetItem::STATUS_RETIRED) {
+                                    $fail(__('loans.val_retired'));
+
+                                    return;
+                                }
+
+                                if ($item->status !== AssetItem::STATUS_AVAILABLE || $item->activeLoan()->exists()) {
                                     $fail(__('loans.val_borrowed'));
 
                                     return;
@@ -132,10 +167,27 @@ class LoanForm
                 ]),
 
             Section::make(__('loans.step2_title'))
-                ->description(__('loans.step2_desc'))
+                ->description(fn (): string => self::isLockedPersonalBorrower() ? __('loans.step2_desc_self') : __('loans.step2_desc'))
                 ->schema([
+                    Placeholder::make('borrower_identity_summary')
+                        ->hiddenLabel()
+                        ->visible(fn (): bool => self::isLockedPersonalBorrower())
+                        ->content(function (): HtmlString {
+                            $user = auth()->user();
+                            $typeLabel = e($user?->memberTypeLabel() ?? __('members.type_student'));
+                            $codeLabel = e(self::selfCode() ?: '-');
+
+                            return new HtmlString(
+                                '<div class="lk-identity-bar">'
+                                .'<span class="lk-pill lk-pill-amber">'.$typeLabel.'</span>'
+                                .'<span class="lk-muted">ID: <strong>'.$codeLabel.'</strong></span>'
+                                .'</div>'
+                            );
+                        }),
+
                     Placeholder::make('borrower_memory')
                         ->hiddenLabel()
+                        ->visible(fn (): bool => self::canSelectAnyMember())
                         ->content(new HtmlString('
                             <div x-data="{ show: false, label: \'\' }" x-init="
                                 const KEY = \'latekaje_last_borrower\';
@@ -171,7 +223,7 @@ class LoanForm
                                     document.addEventListener(\'change\', save);
                                 }
                             ">
-                                <button x-show="show" type="button" class="rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-sm font-medium text-amber-700" @click="
+                                <button x-show="show" type="button" class="lk-chip-btn" @click="
                                     try {
                                         const d = JSON.parse(localStorage.getItem(\'latekaje_last_borrower\'));
                                         const root = document.getElementById(\'loan-nama-field\');
@@ -195,9 +247,12 @@ class LoanForm
 
                     Select::make('member_id')
                         ->label(__('loans.select_member'))
-                        ->default(fn () => auth()->user()?->member_id)
+                        ->default(fn () => self::selfMember()?->id ?? auth()->user()?->member_id)
+                        ->visible(fn (): bool => self::canSelectAnyMember())
                         ->searchable()
-                        ->options(fn () => Member::where('aktif', true)->orderBy('name')->get()->mapWithKeys(fn ($st) => [$st->id => $st->label()]))
+                        ->options(fn () => self::canSelectAnyMember()
+                            ? Member::where('aktif', true)->orderBy('name')->get()->mapWithKeys(fn ($st) => [$st->id => $st->label()])
+                            : [])
                         ->afterStateUpdated(function (Set $set, $state): void {
                             $st = $state ? Member::find($state) : null;
                             $set('code', $st?->code);
@@ -206,7 +261,7 @@ class LoanForm
                                 $set('group', $st->group);
                             }
                         })
-                        ->createOptionForm([
+                        ->createOptionForm(fn (): ?array => auth()->user() && ! auth()->user()->isBorrower() ? [
                             TextInput::make('code')
                                 ->label(__('loans.code_label'))
                                 ->maxLength(64),
@@ -214,25 +269,38 @@ class LoanForm
                                 ->label(__('loans.full_name'))
                                 ->required()
                                 ->maxLength(255),
+                            Select::make('member_type')
+                                ->label(__('members.member_type_label'))
+                                ->options(Member::memberTypeOptions())
+                                ->default(Member::TYPE_STUDENT)
+                                ->required(),
                             Select::make('group')
                                 ->label(__('loans.group_label'))
                                 ->required()
                                 ->searchable()
                                 ->options(fn () => Group::orderBy('label')->pluck('label', 'label')),
-                        ])
-                        ->createOptionUsing(fn (array $data): int => Member::create([
-                            'code' => blank($data['code'] ?? null) ? null : trim((string) $data['code']),
-                            'name' => trim((string) $data['name']),
-                            'group' => $data['group'],
-                            'aktif' => true,
-                        ])->getKey())
+                        ] : null)
+                        ->createOptionUsing(function (array $data): int {
+                            abort_if((bool) auth()->user()?->isBorrower(), 403);
+
+                            return Member::create([
+                                'code' => blank($data['code'] ?? null) ? null : trim((string) $data['code']),
+                                'name' => trim((string) $data['name']),
+                                'member_type' => MemberAccountSync::normalizeMemberType((string) ($data['member_type'] ?? Member::TYPE_STUDENT)),
+                                'group' => MemberAccountSync::ensureGroupExists((string) $data['group']) ?? $data['group'],
+                                'aktif' => true,
+                            ])->getKey();
+                        })
                         ->helperText(__('loans.helper_new_member')),
 
-                    Hidden::make('code'),
+                    Hidden::make('code')
+                        ->default(fn () => self::selfCode()),
 
                     TextInput::make('borrower_name')
                         ->label(__('loans.full_name'))
                         ->default(fn () => self::selfName())
+                        ->disabled(fn (): bool => self::isLockedPersonalBorrower() && filled(self::selfName()))
+                        ->dehydrated(true)
                         ->placeholder(__('loans.name_auto_placeholder'))
                         ->required()
                         ->maxLength(255)
@@ -241,22 +309,44 @@ class LoanForm
                     Select::make('group')
                         ->label(__('loans.group_origin'))
                         ->default(fn () => self::selfGroup())
+                        ->disabled(fn (): bool => self::isLockedPersonalBorrower() && filled(self::selfGroup()))
+                        ->dehydrated(true)
                         ->required()
                         ->searchable()
-                        ->options(fn () => Group::orderBy('label')->pluck('label', 'label'))
+                        ->options(function (): array {
+                            $options = Group::query()->orderBy('label')->pluck('label', 'label')->all();
+                            $selfGroup = self::selfGroup();
+                            if (filled($selfGroup) && ! array_key_exists($selfGroup, $options)) {
+                                $options[$selfGroup] = $selfGroup;
+                            }
+
+                            return $options;
+                        })
+                        ->helperText(fn (): ?string => (self::isLockedPersonalBorrower() && blank(self::selfGroup()))
+                            ? __('loans.group_missing_helper')
+                            : null)
                         ->extraAttributes(['id' => 'loan-kelas-field']),
                 ]),
 
-            Section::make(__('loans.step3_title'))
-                ->description(__('loans.step3_desc'))
+            Section::make('Detail Peminjaman')
                 ->schema([
-                    TextInput::make('return_pin')
-                        ->label(__('loans.form_pin_label'))
-                        ->required()
-                        ->length(6)
-                        ->rule('regex:/^[0-9]{6}$/')
-                        ->default(fn (): string => sprintf('%06d', random_int(0, 999999)))
-                        ->helperText(__('loans.pin_helper')),
+                    Select::make('loan_type')
+                        ->label('Jenis Peminjaman')
+                        ->options(Loan::loanTypeOptions())
+                        ->default(Loan::TYPE_DAILY)
+                        ->required(),
+
+                    DateTimePicker::make('due_at')
+                        ->label('Estimasi Kembali (PJBL)')
+                        ->seconds(false),
+
+                    TextInput::make('usage_location')
+                        ->label('Lokasi Pemakaian Sementara')
+                        ->maxLength(150),
+
+                    TextInput::make('purpose')
+                        ->label('Keperluan / Proyek')
+                        ->maxLength(255),
                 ]),
         ]);
     }

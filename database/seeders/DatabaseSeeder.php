@@ -18,12 +18,12 @@ class DatabaseSeeder extends Seeder
     {
         $gudang = Location::firstOrCreate(
             ['key' => 'gudang'],
-            ['label' => 'Gudang (Penyimpanan)']
+            ['label' => 'Gudang TJKT']
         );
 
         Location::firstOrCreate(
             ['key' => 'ruang_kantor'],
-            ['label' => 'Ruang Kantor']
+            ['label' => 'Kantor TJKT']
         );
 
         $labTjkt = Location::firstOrCreate(
@@ -39,6 +39,11 @@ class DatabaseSeeder extends Seeder
         Location::firstOrCreate(
             ['key' => 'lab_fo'],
             ['label' => 'Lab FO']
+        );
+
+        Location::firstOrCreate(
+            ['key' => 'server_room'],
+            ['label' => 'Server Room']
         );
 
         $superadminPassword = env('SUPERADMIN_PASSWORD');
@@ -58,12 +63,21 @@ class DatabaseSeeder extends Seeder
         );
 
         foreach ([
-            ['1001', 'Budi Santoso', 'X TJKT 1'],
-            ['1002', 'Siti Aminah', 'X TJKT 1'],
-            ['1003', 'Andi Pratama', 'X TJKT 2'],
-        ] as [$code, $name, $group]) {
+            ['1001', 'Budi Santoso', 'X TJKT 1', Member::TYPE_STUDENT, '2009-05-14'],
+            ['1002', 'Siti Aminah', 'X TJKT 1', Member::TYPE_STUDENT, '2009-08-21'],
+            ['1003', 'Andi Pratama', 'X TJKT 2', Member::TYPE_STUDENT, '2009-11-03'],
+        ] as [$code, $name, $group, $memberType, $birthDate]) {
             Group::firstOrCreate(['key' => \Illuminate\Support\Str::slug($group, '_')], ['label' => $group]);
-            Member::firstOrCreate(['code' => $code], ['name' => $name, 'group' => $group, 'aktif' => true]);
+            Member::firstOrCreate(
+                ['code' => $code],
+                [
+                    'name' => $name,
+                    'group' => $group,
+                    'member_type' => $memberType,
+                    'birth_date' => $birthDate,
+                    'aktif' => true,
+                ]
+            );
         }
 
         foreach ([
@@ -73,6 +87,8 @@ class DatabaseSeeder extends Seeder
             'xi_tjkt_2' => 'XI TJKT 2',
             'xii_tjkt_1' => 'XII TJKT 1',
             'xii_tjkt_2' => 'XII TJKT 2',
+            'guru' => 'GURU',
+            'karyawan' => 'KARYAWAN',
             'guru_staf' => 'GURU / STAF',
             'tamu_eksternal' => 'Tamu / Eksternal',
         ] as $key => $label) {

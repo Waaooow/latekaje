@@ -16,6 +16,13 @@ class UnreturnedTable extends BaseWidget
 
     protected int | string | array $columnSpan = 'full';
 
+    public static function canView(): bool
+    {
+        $user = auth()->user();
+
+        return $user !== null && $user->is_active && ! $user->isBorrower();
+    }
+
     protected function getTableHeading(): string | \Illuminate\Contracts\Support\Htmlable | null
     {
         return __('dashboard.unreturned_heading');
@@ -26,8 +33,8 @@ class UnreturnedTable extends BaseWidget
         return $table
             ->query(
                 Loan::query()
-                    ->with(['assetItem.asset'])
-                    ->where('status', 'aktif')
+                    ->with(['assetItem.asset', 'items'])
+                    ->where('status', Loan::STATUS_ACTIVE)
                     ->orderBy('tanggal_pinjam')
             )
             ->headerActions([
@@ -37,6 +44,8 @@ class UnreturnedTable extends BaseWidget
                     ->color('info')
                     ->visible(fn (): bool => in_array(auth()->user()?->role, ['superadmin', 'admin', 'staff', 'assistant'], true))
                     ->action(function (): void {
+                        abort_unless(in_array(auth()->user()?->role, ['superadmin', 'admin', 'staff', 'assistant'], true), 403);
+
                         $result = RecapService::sendNow();
 
                         Notification::make()
@@ -51,39 +60,45 @@ class UnreturnedTable extends BaseWidget
                     }),
             ])
             ->columns([
-                TextColumn::make('assetItem.nomor_seri_atau_qr')
+                TextColumn::make('loan_code')
                     ->label(__('dashboard.col_qr'))
-                    ->formatStateUsing(fn (?string $state): string => $state ?? __('dashboard.unit_deleted'))
+                    ->state(fn (Loan $record): string => $record->primaryCodeLabel())
                     ->searchable(),
 
-                TextColumn::make('assetItem.asset.nama_alat')
+                TextColumn::make('nama_alat')
                     ->label(__('dashboard.col_tool'))
-                    ->searchable(),
+                    ->state(fn (Loan $record): string => $record->itemsSummary()),
 
                 TextColumn::make('borrower_name')
                     ->label(__('dashboard.col_borrower'))
-                    ->description(fn ($record) => $record->group)
+                    ->description(fn (Loan $record) => $record->group)
                     ->searchable(),
+
+                TextColumn::make('loan_type')
+                    ->label('Jenis')
+                    ->badge()
+                    ->state(fn (Loan $record): string => $record->loanTypeLabel())
+                    ->color(fn (Loan $record): string => $record->isLongTerm() ? 'info' : 'gray')
+                    ->description(fn (Loan $record): ?string => $record->due_at ? 'Tempo: '.$record->due_at->format('d M Y') : null),
 
                 TextColumn::make('lama_pinjam')
                     ->label(__('dashboard.col_duration'))
                     ->badge()
-                    ->color(fn ($record) => $record->tanggal_pinjam->diffInDays(now()) >= 7 ? 'danger' : ($record->tanggal_pinjam->diffInDays(now()) >= 3 ? 'warning' : 'gray'))
-                    ->state(fn ($record) => ($d = $record->tanggal_pinjam->diffInDays(now())) === 0 ? __('dashboard.duration_today') : __('dashboard.duration_days', ['count' => $d])),
-
-                TextColumn::make('return_pin')
-                    ->label(__('dashboard.col_pin'))
-                    ->badge()
-                    ->color('info')
-                    ->copyable()
-                    ->visible(fn () => ! auth()->user()?->isBorrower() || filled(auth()->user()?->code) || filled(auth()->user()?->member_id))
-                    ->formatStateUsing(function (?string $state, $record): string {
-                        if (! $state) {
-                            return '-';
+                    ->color(function (Loan $record): string {
+                        if ($record->isOverdue()) {
+                            return 'danger';
+                        }
+                        if ($record->isLongTerm()) {
+                            return 'info';
                         }
 
-                        return auth()->user()?->ownsLoan($record) ?? false ? $state : '••••••';
-                    }),
+                        $days = $record->tanggal_pinjam
+                            ? (int) floor($record->tanggal_pinjam->diffInDays(now()))
+                            : 0;
+
+                        return $days >= 7 ? 'danger' : ($days >= 3 ? 'warning' : 'gray');
+                    })
+                    ->state(fn (Loan $record): string => Loan::formatDuration($record->tanggal_pinjam)),
             ])
             ->paginated([10, 25, 50])
             ->defaultPaginationPageOption(10);

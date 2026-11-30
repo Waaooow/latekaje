@@ -13,8 +13,73 @@
         }
     }" class="lk-wrap">
         <x-filament::section>
+            <x-slot name="heading">{{ __('settings.governance_heading') }}</x-slot>
+            <x-slot name="description">{{ __('settings.governance_desc') }}</x-slot>
+
+            <div class="lk-grid lk-grid-2">
+                <div class="lk-field">
+                    <label>{{ __('settings.delegation_label') }}</label>
+                    <p class="lk-note" style="margin-bottom: 0.75rem;">
+                        @if($delegationActive)
+                            <span class="lk-pill lk-pill-amber">{{ __('settings.status_on') }}</span>
+                            @if($delegationUntil)
+                                <span class="lk-muted"> {{ __('settings.delegation_until', ['time' => $delegationUntil->format('d M Y H:i')]) }}</span>
+                            @else
+                                <span class="lk-muted"> {{ __('settings.delegation_manual_hint') }}</span>
+                            @endif
+                        @else
+                            <span class="lk-pill lk-pill-info">{{ __('settings.status_off') }}</span>
+                            <span class="lk-muted"> {{ __('settings.delegation_locked_hint') }}</span>
+                        @endif
+                    </p>
+                    <div class="lk-btnrow" style="margin-top: 0.5rem;">
+                        @if(!$delegationActive)
+                        <select wire:model="delegationHours" class="lk-input" style="max-width: 11rem;">
+                            <option value="6">{{ __('settings.dur_6h') }}</option>
+                            <option value="24">{{ __('settings.dur_24h') }}</option>
+                            <option value="72">{{ __('settings.dur_72h') }}</option>
+                            <option value="0">{{ __('settings.dur_manual') }}</option>
+                        </select>
+                        @endif
+                        <x-filament::button wire:click="toggleToolmanDelegation" :color="$delegationActive ? 'danger' : 'warning'" icon="heroicon-o-user-plus">
+                            {{ $delegationActive ? __('settings.delegation_disable') : __('settings.delegation_enable') }}
+                        </x-filament::button>
+                    </div>
+                </div>
+
+                <div class="lk-field">
+                    <label>{{ __('settings.strict_mode_label') }}</label>
+                    <p class="lk-note" style="margin-bottom: 0.75rem;">
+                        @if($procurementStrict)
+                            <span class="lk-pill lk-pill-success">{{ __('settings.status_on') }}</span>
+                            <span class="lk-muted"> {{ __('settings.strict_mode_on_body') }}</span>
+                        @else
+                            <span class="lk-pill lk-pill-info">{{ __('settings.status_off') }}</span>
+                            <span class="lk-muted"> {{ __('settings.strict_mode_off_body') }}</span>
+                        @endif
+                    </p>
+                    <div class="lk-btnrow" style="margin-top: 0.5rem;">
+                        <x-filament::button wire:click="toggleProcurementStrictMode" :color="$procurementStrict ? 'gray' : 'success'" icon="heroicon-o-shield-check">
+                            {{ $procurementStrict ? __('settings.strict_mode_disable') : __('settings.strict_mode_enable') }}
+                        </x-filament::button>
+                    </div>
+                </div>
+            </div>
+        </x-filament::section>
+
+        <x-filament::section>
             <x-slot name="heading">{{ __("settings.app_heading") }}</x-slot>
             <x-slot name="description">Status: {{ $maintenance ? __('settings.status_maintenance') : __('settings.status_live') }}.</x-slot>
+
+            <div class="lk-field" style="margin-bottom: 0.85rem; max-width: 38rem;">
+                <label>{{ __('settings.maintenance_message_label') }}</label>
+                <input
+                    wire:model="maintenanceMessage"
+                    placeholder="{{ __('settings.maintenance_message_placeholder') }}"
+                    class="lk-input"
+                />
+                <span class="lk-note">{{ __('settings.maintenance_smart_hint') }}</span>
+            </div>
 
             <x-filament::button wire:click="$dispatch('confirm-maintenance-toggle')" :color="$maintenance ? 'success' : 'danger'" icon="heroicon-o-wrench">
                 {{ $maintenance ? __('settings.maintenance_disable') : __('settings.maintenance_enable') }}
@@ -49,6 +114,7 @@
             </div>
         </x-filament::section>
 
+        @if(auth()->user()?->isSuperadmin())
         <x-filament::section>
             <x-slot name="heading">{{ __("settings.api_heading") }}</x-slot>
             <x-slot name="description">{{ __("settings.api_desc") }}</x-slot>
@@ -67,7 +133,7 @@
             </div>
             @if($newTokenPlain)
             <div class="lk-btnrow">
-                <code class="lk-mono" style="user-select: all;">{{ $newTokenPlain }}</code>
+                <code class="lk-code-box lk-mono" style="user-select: all;">{{ $newTokenPlain }}</code>
             </div>
             @endif
             <div class="lk-tablewrap" style="margin-top: 1rem;">
@@ -90,6 +156,7 @@
                 </table>
             </div>
         </x-filament::section>
+        @endif
 
         <x-filament::section>
             <x-slot name="heading">{{ __("settings.language_heading") }}</x-slot>
@@ -200,7 +267,7 @@
                     </div>
                     <div class="lk-field">
                         <label>{{ __("settings.secret_token") }}</label>
-                        <input wire:model="form.webhook_secret" class="lk-input lk-mono" />
+                        <input type="password" wire:model="form.webhook_secret" class="lk-input lk-mono" />
                     </div>
                     <div class="lk-field">
                         <label>{{ __("settings.basic_user_cond") }} <span class="lk-opt">{{ __("settings.basic_cond_hint") }}</span></label>
@@ -242,7 +309,7 @@
                             <td class="lk-mono">{{ $log->target }}</td>
                             <td>{{ $log->total }}</td>
                             <td>{{ $log->status }}</td>
-                            <td class="lk-mono" style="color: #6b7280;">{{ \Illuminate\Support\Str::limit($log->response ?? '', 60) }}</td>
+                            <td class="lk-mono lk-muted">{{ \Illuminate\Support\Str::limit($log->response ?? '', 60) }}</td>
                         </tr>
                         @empty
                         <tr><td colspan="6" class="lk-empty">{{ __("settings.empty_logs") }}</td></tr>

@@ -5,6 +5,7 @@ namespace App\Filament\Resources\Loans;
 use App\Filament\Resources\Loans\Pages\CreateLoan;
 use App\Filament\Resources\Loans\Pages\EditLoan;
 use App\Filament\Resources\Loans\Pages\ListLoans;
+use App\Filament\Resources\Loans\Pages\ReturnLoan;
 use App\Filament\Resources\Loans\Schemas\LoanForm;
 use App\Filament\Resources\Loans\Tables\LoansTable;
 use App\Models\Loan;
@@ -45,22 +46,49 @@ class LoanResource extends Resource
         return __('loans.plural_model_label');
     }
 
+    public static function getNavigationBadge(): ?string
+    {
+        $user = auth()->user();
+        if (! $user || ! $user->canApproveLoans()) {
+            return null;
+        }
+
+        $pending = Loan::query()
+            ->whereIn('status', [Loan::STATUS_PENDING_APPROVAL, Loan::STATUS_PENDING_VERIFICATION])
+            ->count();
+
+        return $pending > 0 ? (string) $pending : null;
+    }
+
+    public static function getNavigationBadgeColor(): string|array|null
+    {
+        return 'warning';
+    }
+
     public static function getEloquentQuery(): Builder
     {
         $query = parent::getEloquentQuery();
         $user = auth()->user();
 
-        // Akun peminjam pribadi (role users + identitas) hanya melihat
-        // pinjamannya sendiri. Staf dan akun kiosk generik melihat semua.
-        if ($user?->role === 'users' && ($user->code || $user->member_id)) {
-            $query->where(function (Builder $w) use ($user) {
-                if ($user->code) {
-                    $w->orWhere('code', $user->code);
-                }
-                if ($user->member_id) {
-                    $w->orWhere('member_id', $user->member_id);
-                }
-            });
+        if (! $user) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        // Peminjam (`role=users`) HANYA boleh melihat pinjaman miliknya sendiri.
+        // Fail-closed bila akun tidak punya identitas (`code`/`member_id`), kecuali mode kiosk diaktifkan eksplisit.
+        if ($user->isBorrower()) {
+            if ($user->code || $user->member_id) {
+                $query->where(function (Builder $w) use ($user): void {
+                    if ($user->code) {
+                        $w->orWhere('code', $user->code);
+                    }
+                    if ($user->member_id) {
+                        $w->orWhere('member_id', $user->member_id);
+                    }
+                });
+            } elseif (! config('latekaje.allow_generic_kiosk', false)) {
+                $query->whereRaw('1 = 0');
+            }
         }
 
         return $query;
@@ -81,6 +109,7 @@ class LoanResource extends Resource
         return [
             'index' => ListLoans::route('/'),
             'create' => CreateLoan::route('/create'),
+            'return' => ReturnLoan::route('/{record}/return'),
             'edit' => EditLoan::route('/{record}/edit'),
         ];
     }

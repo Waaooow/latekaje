@@ -2,6 +2,7 @@
 
 namespace App\Providers\Filament;
 
+use Filament\Enums\ThemeMode;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\DisableBladeIconComponents;
 use Filament\Http\Middleware\DispatchServingFilamentEvent;
@@ -33,6 +34,8 @@ class AdminPanelProvider extends PanelProvider
             ->brandLogo('/images/logo.png')
             ->brandLogoHeight('2.8rem')
             ->favicon('/images/favicon.png')
+            ->darkMode(true)
+            ->defaultThemeMode(ThemeMode::System)
             ->colors([
                 'primary' => Color::Amber,
             ])
@@ -59,9 +62,12 @@ class AdminPanelProvider extends PanelProvider
                 SubstituteBindings::class,
                 DisableBladeIconComponents::class,
                 DispatchServingFilamentEvent::class,
+                \App\Http\Middleware\EnforceSmartMaintenance::class,
             ])
             ->authMiddleware([
+                \App\Http\Middleware\EnsureUserIsActive::class,
                 Authenticate::class,
+                \App\Http\Middleware\EnsurePasswordChanged::class,
             ])
             ->renderHook(
                 PanelsRenderHook::HEAD_END,
@@ -83,10 +89,10 @@ class AdminPanelProvider extends PanelProvider
 
                     return '<script>window.LATEKAJE_SCAN=' . $scan . ';</script>'
                         . <<<'HTML'
-                    <link rel="stylesheet" href="/css/latekaje.css?v=1" />
-                    <script src="https://cdn.jsdelivr.net/npm/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+                    <link rel="stylesheet" href="/css/latekaje.css?v=7" />
+                    <script src="/js/vendor/html5-qrcode.min.js?v=2.3.8"></script>
                     <style>
-                    #reader-loan-inline, #reader-table-return { background: #000; }
+                    #reader-loan-inline, #reader-table-return, #reader-checkout-cart, #reader-return-partial, #reader-scan-lookup { background: #000; }
                     </style>
                     <script>
                     window.latekajeQr = {
@@ -97,7 +103,7 @@ class AdminPanelProvider extends PanelProvider
                             if (this._pending) return this._pending;
                             this._pending = new Promise(function (resolve, reject) {
                                 var s = document.createElement('script');
-                                s.src = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
+                                s.src = '/js/vendor/html5-qrcode.min.js?v=2.3.8';
                                 s.onload = function () { window.Html5Qrcode ? resolve() : reject(new Error('lib')); };
                                 s.onerror = function () { reject(new Error('lib')); };
                                 document.head.appendChild(s);
@@ -225,9 +231,199 @@ class AdminPanelProvider extends PanelProvider
                             }
                         };
                     }
+
+                    function latekajeIsMobileDevice() {
+                        try {
+                            const coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+                            const ua = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+                            return Boolean(coarse || ua);
+                        } catch (e) {
+                            return false;
+                        }
+                    }
+                    window.latekajeIsMobileDevice = latekajeIsMobileDevice;
+
+                    window.latekajeStopAllScanners = async function () {
+                        const active = (window.latekajeQr && window.latekajeQr._active) || {};
+                        const jobs = Object.keys(active).map((k) => {
+                            try {
+                                const inst = active[k];
+                                return inst && typeof inst.stop === 'function' ? inst.stop() : null;
+                            } catch (e) {
+                                return null;
+                            }
+                        });
+                        try { await Promise.all(jobs); } catch (e) {}
+                    };
+
+                    function latekajeCartScanner(readerId, onDetected, options) {
+                        const opts = options || {};
+                        return {
+                            scanner: null,
+                            cameras: [],
+                            cameraId: '',
+                            running: false,
+                            isMobile: false,
+                            status: '',
+                            error: '',
+                            lastCode: '',
+                            lastAt: 0,
+                            observer: null,
+                            _gen: 0,
+                            init() {
+                                this.isMobile = latekajeIsMobileDevice();
+                                this.watchRemoval();
+                                const autoStart = opts.autoStart !== false;
+                                if (this.isMobile && autoStart && window.isSecureContext) {
+                                    this.openCamera();
+                                } else if (!this.isMobile && opts.inputId) {
+                                    setTimeout(() => {
+                                        const el = document.getElementById(opts.inputId);
+                                        if (el) el.focus();
+                                    }, 80);
+                                }
+                            },
+                            async openCamera() {
+                                const gen = (++this._gen);
+                                this.error = '';
+                                this.status = LATEKAJE_SCAN.preparing;
+                                try {
+                                    const prev = window.latekajeQr._active[readerId];
+                                    if (prev && prev !== this) { await prev.stopQuiet(); }
+                                } catch (e) {}
+                                window.latekajeQr._active[readerId] = this;
+                                if (!window.isSecureContext) {
+                                    this.status = '';
+                                    this.error = LATEKAJE_SCAN.https_required;
+                                    return;
+                                }
+                                try {
+                                    await window.latekajeQr.ensureLib();
+                                } catch (e) {
+                                    this.status = '';
+                                    this.error = LATEKAJE_SCAN.lib_failed;
+                                    return;
+                                }
+                                if (gen !== this._gen) return;
+                                let cams = [];
+                                try {
+                                    cams = await Html5Qrcode.getCameras();
+                                } catch (e) {
+                                    this.status = '';
+                                    this.error = LATEKAJE_SCAN.permission_denied;
+                                    return;
+                                }
+                                if (gen !== this._gen) return;
+                                if (!cams || !cams.length) {
+                                    this.status = '';
+                                    this.error = LATEKAJE_SCAN.no_camera;
+                                    return;
+                                }
+                                this.cameras = cams;
+                                const back = cams.find((c) => /back|rear|environment/i.test(c.label || ''));
+                                this.cameraId = (back || cams[0]).id;
+                                this.running = true;
+                                await new Promise((r) => setTimeout(r, 60));
+                                await this.start();
+                            },
+                            async start() {
+                                const gen = this._gen;
+                                this.error = '';
+                                this.status = LATEKAJE_SCAN.opening;
+                                const el = document.getElementById(readerId);
+                                if (!el) return;
+                                el.innerHTML = '';
+                                const box = Math.max(160, Math.min(250, (el.clientWidth || 300) - 32));
+                                try {
+                                    this.scanner = new Html5Qrcode(readerId);
+                                    await this.scanner.start(
+                                        this.cameraId,
+                                        { fps: 10, qrbox: { width: box, height: box } },
+                                        (txt) => this.handleScan(txt),
+                                        () => {}
+                                    );
+                                    if (gen !== this._gen) { await this.stop(); return; }
+                                    this.status = 'Kamera aktif — arahkan QR secara beruntun.';
+                                } catch (e) {
+                                    this.running = false;
+                                    this.status = '';
+                                    this.error = LATEKAJE_SCAN.cam_fail.replace(':msg', ((e && e.message) || e));
+                                }
+                            },
+                            async restart() { await this.stopQuiet(); this.running = true; await this.start(); },
+                            handleScan(txt) {
+                                const now = Date.now();
+                                if (txt === this.lastCode && (now - this.lastAt) < 1800) return;
+                                if ((now - this.lastAt) < 700) return;
+                                this.lastCode = txt;
+                                this.lastAt = now;
+                                this.status = 'Terbaca: ' + txt + ' — siap scan berikutnya.';
+                                try { onDetected(txt); } catch (e) {}
+                            },
+                            async stop() { this._gen++; await this.stopQuiet(); this.running = false; this.status = ''; },
+                            async stopQuiet() {
+                                try { if (this.scanner) { await this.scanner.stop(); this.scanner.clear(); } } catch (e) {}
+                                this.scanner = null;
+                                if (window.latekajeQr._active[readerId] === this) delete window.latekajeQr._active[readerId];
+                            },
+                            watchRemoval() {
+                                const self = this;
+                                try { if (self.observer) self.observer.disconnect(); } catch (e) {}
+                                this.observer = new MutationObserver(function () {
+                                    if (!document.getElementById(readerId)) {
+                                        self._gen++;
+                                        self.stopQuiet();
+                                        if (self.observer) self.observer.disconnect();
+                                    }
+                                });
+                                this.observer.observe(document.body, { childList: true, subtree: true });
+                            }
+                        };
+                    }
                     </script>
                     HTML;
                 }
+            )
+            ->renderHook(
+                PanelsRenderHook::USER_MENU_BEFORE,
+                static fn () => view('filament.components.theme-toggle'),
+            )
+            ->renderHook(
+                PanelsRenderHook::AUTH_LOGIN_FORM_BEFORE,
+                static function (): string {
+                    $toggle = '<div class="lk-auth-theme-floating">'.view('filament.components.theme-toggle')->render().'</div>';
+
+                    if (! \App\Services\GovernanceService::isMaintenanceActive()) {
+                        return $toggle;
+                    }
+
+                    return $toggle
+                        .'<div style="margin-bottom:1rem;padding:0.75rem 1rem;border-radius:10px;border:1px solid #f59e0b;background:#fef3c7;color:#92400e;font-size:0.84rem;font-weight:700;line-height:1.45;">'
+                        .'Mode Perawatan sedang aktif. Login sementara dibuka khusus untuk Super Admin, KKK, dan Toolman.'
+                        .'</div>';
+                },
+            )
+            ->renderHook(
+                PanelsRenderHook::CONTENT_START,
+                static function (): string {
+                    if (! \App\Services\GovernanceService::isMaintenanceActive()) {
+                        return '';
+                    }
+
+                    $user = auth()->user();
+                    if (! \App\Services\GovernanceService::canBypassMaintenance($user)) {
+                        return '';
+                    }
+
+                    $manageLink = ($user && ($user->isSuperadmin() || $user->isKkk()))
+                        ? ' <a href="'.e(url('/admin/setting')).'" style="margin-left:0.5rem;text-decoration:underline;font-weight:800;color:#78350f;">Kelola di Setting &rarr;</a>'
+                        : '';
+
+                    return '<div style="margin-bottom:1rem;padding:0.75rem 1rem;border-radius:10px;border:1px solid #f59e0b;background:#fef3c7;color:#92400e;font-size:0.86rem;font-weight:700;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0.5rem;">'
+                        .'<span>MODE PERAWATAN AKTIF &mdash; Umum &amp; Peminjam melihat halaman perawatan (503). Akses dibuka untuk Super Admin, KKK, &amp; Toolman.</span>'
+                        .$manageLink
+                        .'</div>';
+                },
             )
             ->renderHook(
                 PanelsRenderHook::BODY_END,
@@ -235,7 +431,7 @@ class AdminPanelProvider extends PanelProvider
             )
             ->renderHook(
                 PanelsRenderHook::FOOTER,
-                fn (): string => Blade::render('<div class="lk-footer">LATEKAJE © {{ date("Y") }}, Crafted by Alfin</div>'),
+                fn (): string => Blade::render('<div class="lk-footer">LATEKAJE v4 © {{ date("Y") }} · TJKT SMK Walisongo Pecangaan</div>'),
             );
     }
 }
